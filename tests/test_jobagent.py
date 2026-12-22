@@ -1,0 +1,192 @@
+"""Offline tests. Run: python3 -m unittest discover tests"""
+
+import http.client
+import json
+import os
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+HOME = Path(tempfile.mkdtemp())
+os.environ["JOBAGENT_HOME"] = str(HOME)              # before the app is imported: never touch the real folder
+ROOT = Path(__file__).resolve().parent.parent
+for p in ("", "webapp", "jobfeed"):
+    sys.path.insert(0, str(ROOT / p))
+import details  # noqa: E402
+import gmail  # noqa: E402
+import server  # noqa: E402
+import tailor  # noqa: E402
+import userdata as U  # noqa: E402
+
+U.init(verbose=False)
+
+
+class RuleTests(unittest.TestCase):
+    def hard(self, text):
+        return [f["label"] for f in details.rules("Graduate Analyst", text) if f["hard"]]
+
+    def test_firm_history_is_not_a_requirement(self):
+        for t in ("A firm with over 25 years of experience in credit.", "Built on 150 years of experience."):
+            self.assertEqual(self.hard(t), [], t)
+
+    def test_real_requirements_still_block(self):
+        self.assertEqual(self.hard("Minimum 3 years of relevant experience."), ["3+ years' experience"])
+        self.assertEqual(self.hard("You have 1-3 years experience."), ["3+ years' experience"])
+
+
+class EnrichTests(unittest.TestCase):
+    JOB = {"id": "a", "company": "Acme", "title": "Graduate Analyst", "location": "London", "url": "https://x/1"}
+
+    def setUp(self):
+        details.CACHE.unlink(missing_ok=True)
+
+    def enrich(self, text, ai):
+        with mock.patch.object(details, "fetch_text", return_value=text), mock.patch.object(details, "ai_batch", ai):
+            return details.enrich([dict(self.JOB)], log=lambda m: None)[0]
+
+    def test_failed_ai_read_is_check_not_eligible(self):
+        job = self.enrich("A great role.", mock.Mock(side_effect=RuntimeError))
+        self.assertEqual(job["fit"], "check")
+        self.assertTrue(job["reason"])
+
+    def test_empty_page_is_read_again_another_day(self):
+        self.enrich("", mock.Mock(return_value={}))
+        cache = json.loads(details.CACHE.read_text())
+        cache["a"]["fetched"] = "2020-01-01"
+        details.CACHE.write_text(json.dumps(cache))
+        ai = mock.Mock(return_value={"a": {"id": "a", "fit": "eligible", "interest": "yes"}})
+        self.assertEqual(self.enrich("Now readable.", ai)["fit"], "eligible")
+
+    def test_unknown_id_from_ai_is_ignored(self):
+        details.CACHE.write_text(json.dumps({"old": {"text": "x", "fetched": "2026-01-01"}}))
+        self.enrich("Text.", mock.Mock(return_value={"old": {"id": "old"}}))
+
+
+class TailorTests(unittest.TestCase):
+    MASTER = {"sections": [{"entries": [{"org": "Bank", "role": "Intern", "dates": "2025", "bullets": ["Built 1,200 models"]}]}], "skills": ["Python"]}
+
+    def cv(self, **kw):
+        return {"sections": [{"entries": [{"org": "Bank", "role": "Intern", "dates": "2025", "bullets": [], **kw}]}], "skills": ["Python"]}
+
+    def test_invented_numbers_are_flagged_everywhere(self):
+        self.assertTrue(tailor.verify(self.cv(bullets=["Led a team of 5"]), self.MASTER))      # "5" is inside "2025"
+        self.assertTrue(tailor.verify(self.cv(dates="2023"), self.MASTER))
+        self.assertTrue(tailor.verify({**self.cv(), "skills": ["Python (7 years)"]}, self.MASTER))
+
+    def test_true_numbers_pass(self):
+        self.assertEqual(tailor.verify(self.cv(bullets=["Built 1200 models in 2025."]), self.MASTER), [])
+
+    def test_two_roles_at_one_company_get_different_files(self):
+        a, b = ({"id": i, "company": "Barclays", "role": r} for i, r in (("n1", "Credit Analyst"), ("n2", "Risk Analyst")))
+        self.assertFalse(set(tailor.pdf_names(a).values()) & set(tailor.pdf_names(b).values()))
+        a["role"] = b["role"] = ""
+        self.assertFalse(set(tailor.pdf_names(a).values()) & set(tailor.pdf_names(b).values()))
+        self.assertLess(len(tailor.pdf_names({**a, "role": "é" * 400})["cl"].encode()), 255)
+
+    def test_finish_pack_replaces_the_old_pdfs(self):
+        server.write_json(server.APPS, {"applications": [{"id": "n1", "company": "Barclays", "role": "New", "files": [
+            {"name": f"{U.file_prefix()} resume Barclays (tailored).pdf", "kind": "CV"}, {"name": "mine.pdf", "kind": "CV"}]}]})
+        names = tailor.pdf_names({"id": "n1", "company": "Barclays", "role": "New"})
+        server.finish_pack("n1", names)
+        self.assertEqual([f["name"] for f in server.load_apps()["applications"][0]["files"]], ["mine.pdf", names["cv"], names["cl"]])
+
+
+class ServerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.port = cls.srv.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def call(self, method, path, body=None, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request(method, path, json.dumps(body) if body is not None else None, headers)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data
+
+    def test_other_websites_are_refused(self):
+        self.assertEqual(self.call("POST", "/api/applications/new", {"company": "Evil"}, Origin="https://evil.example")[0], 403)
+        self.assertEqual(self.call("GET", "/api/applications", Host="evil.example")[0], 403)     # DNS rebinding
+
+    def test_the_site_itself_works(self):
+        here = f"localhost:{self.port}"
+        self.assertEqual(self.call("GET", "/api/applications")[0], 200)
+        self.assertEqual(self.call("POST", "/api/applications/new", {"company": "Acme"}, Host=here, Origin=f"http://{here}")[0], 200)
+
+    def test_resolve_removes_the_item_not_the_position(self):
+        a, b = {"company": "A", "action": "x"}, {"company": "B", "action": "y"}
+        server.write_json(server.GMAIL_OUT, {"updates": [], "new": [], "actions": [b, a]})     # order changed since the page loaded
+        self.call("POST", "/api/gmail/resolve", {"list": "actions", "item": a})
+        self.assertEqual(json.loads(server.GMAIL_OUT.read_text())["actions"], [b])
+
+    def test_a_task_starts_once(self):
+        done = threading.Event()
+        with ThreadPool() as start:
+            started = start(lambda: server.run_task("t", lambda log: done.wait(5)))
+        done.set()
+        self.assertEqual(started.count(True), 1)
+
+    def test_single_searches_wait_for_the_full_run(self):
+        with mock.patch.dict(server.TASKS, {"morning": {"running": True}}):
+            self.assertFalse(server.run_task("feed", lambda log: ""))
+
+
+class ThreadPool:
+    """Call fn from many threads at the same moment."""
+    def __enter__(self):
+        def go(fn, n=20):
+            out, gate = [], threading.Barrier(n)
+            ts = [threading.Thread(target=lambda: (gate.wait(), out.append(fn()))) for _ in range(n)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            return out
+        return go
+
+    def __exit__(self, *a):
+        pass
+
+
+class GmailTests(unittest.TestCase):
+    def fake_claude(self, script):
+        p = HOME / "claude"
+        p.write_text("#!/bin/sh\n" + script)
+        p.chmod(p.stat().st_mode | stat.S_IEXEC)
+        return str(p)
+
+    def test_hung_claude_is_stopped(self):
+        t = time.time()
+        with mock.patch.object(gmail, "TIMEOUT", 0.5, create=True), self.assertRaisesRegex(RuntimeError, "timed out"):
+            gmail._run(self.fake_claude("exec sleep 6\n"), [], {})
+        self.assertLess(time.time() - t, 4)
+
+    def test_items_resolved_during_the_check_stay_resolved(self):
+        out = json.dumps({"type": "result", "subtype": "success", "result": '{"updates": [], "new": [], "actions": []}'})
+        gmail.OUT.write_text(json.dumps({"updates": [], "new": [], "actions": []}))      # user cleared it meanwhile
+        parsed = gmail._run(self.fake_claude(f"echo '{out}'\n"), [], {"actions": [{"company": "A", "action": "x"}]})
+        self.assertEqual(parsed["actions"], [])
+
+
+class WriteTests(unittest.TestCase):
+    def test_a_failed_write_keeps_the_old_file(self):
+        p = HOME / "x.json"
+        U.write_json(p, {"a": 1})
+        with self.assertRaises(TypeError):
+            U.write_json(p, {"a": object()})
+        self.assertEqual(json.loads(p.read_text()), {"a": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()

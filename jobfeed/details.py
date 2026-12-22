@@ -113,7 +113,7 @@ DEGREE_HI = [
     r"(?:completed|hold(?:ing)?|possess)\s+(?:a|an|your)\s+(?:master'?s|msc|postgraduate)",
     r"phd\s*(?:\(or equivalent\))?[^.\n]{0,30}(?:required|essential)|(?:require[sd]?|must have)[^.\n]{0,30}\bphd\b",
 ]
-EXPERIENCE = r"(?:minimum\s+(?:of\s+)?|at\s+least\s+)?(\d{1,2})\s*\+?\s*(?:-|–|to)?\s*(?:\d{1,2}\s*)?years?['’]?\s+(?:of\s+)?(?:relevant\s+|professional\s+|work(?:ing)?\s+|industry\s+|post[- ]qualification\s+|related\s+|prior\s+|full[- ]time\s+)*experience"
+EXPERIENCE = r"(?<!\d)(?:minimum\s+(?:of\s+)?|at\s+least\s+)?(\d{1,2})(?!\d)\s*\+?\s*(?:-|–|to)?\s*(?:\d{1,2}\s*)?years?['’]?\s+(?:of\s+)?(?:relevant\s+|professional\s+|work(?:ing)?\s+|industry\s+|post[- ]qualification\s+|related\s+|prior\s+|full[- ]time\s+)*experience"
 ENTRY_WORDS = r"graduate|junior|intern|internship|placement|trainee|entry|campus|20\d\d|summer|off[- ]cycle|apprentice|analyst program|associate consultant|consultant"
 
 
@@ -151,8 +151,9 @@ def rules(title, text):
     for m in re.finditer(EXPERIENCE, t):
         nums = [int(x) for x in re.findall(r"\d{1,2}", m.group(0))]
         n = max(nums) if len(nums) > 1 and nums[0] >= 1 else int(m.group(1))   # "1–3 years" counts as 3
+        # above 15 it's the firm describing itself ("over 25 years of experience")
         ctx = t[max(0, m.start() - 40):m.end() + 20]
-        if n >= 2 and not re.search(r"no (?:prior )?experience|not required|0\s*-\s*\d|up to", ctx):
+        if n >= 2 and int(m.group(1)) <= 15 and not re.search(r"no (?:prior )?experience|not required|0\s*-\s*\d|up to", ctx):
             flags.append({"key": "experience", "label": f"{n}+ years' experience", "quote": _quote(text, m), "hard": True})
             break
     m = re.search(r"supervis\w*\s+(?:and\s+\w+\s+)?(?:of\s+|to\s+)?(?:junior\s+)?analysts|mentor(?:ing|ship)?\s+(?:and\s+\w+\s+)?(?:to\s+|of\s+)?(?:junior\s+)?analysts|(?:previous|prior|proven|demonstrable)\s+(?:\w+\s+){0,2}experience\s+(?:in|as|within)\s+(?:an?\s+)?(?:investment bank|m&a|private equity)", t)
@@ -263,7 +264,11 @@ def live_verdict(job, ai, flags):
 
 def enrich(jobs, use_ai=True, log=print, max_fetch=400):
     cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
-    todo = [j for j in jobs if j["id"] not in cache][:max_fetch]
+    today = date.today().isoformat()
+    # new jobs first, then pages that gave no text on an earlier day (site down, bot check)
+    todo = [j for j in jobs if j["id"] not in cache]
+    todo += [j for j in jobs if j["id"] in cache and not cache[j["id"]].get("text") and cache[j["id"]].get("fetched") != today]
+    todo = todo[:max_fetch]
     progress.stage("read", detail=f"{len(todo)} new" if todo else "nothing new")
     progress.count(read_total=len(todo), read_done=0)
     if todo:
@@ -273,7 +278,7 @@ def enrich(jobs, use_ai=True, log=print, max_fetch=400):
             return j, fetch_text(j)
         with ThreadPoolExecutor(6) as ex:
             for j, text in ex.map(work, todo):
-                cache[j["id"]] = {"fetched": date.today().isoformat(), "text": text[:9000], "hash": hashlib.sha1(text.encode()).hexdigest()[:10]}
+                cache[j["id"]] = {"fetched": today, "text": text[:9000], "hash": hashlib.sha1(text.encode()).hexdigest()[:10]}
                 progress.bump("read_done", current=f"{j['company']}: {j['title']}")
     progress.stage("read", "done", f"{len(todo)} read")
     # rules for everyone (cheap; re-run so rule improvements apply to cached jobs)
@@ -301,12 +306,11 @@ def enrich(jobs, use_ai=True, log=print, max_fetch=400):
             for b, res in zip(batches, ex.map(run, batches)):
                 progress.bump("screen_done", len(b), current=f"AI screening postings, 12 at a time ({len(batches)} batches, 3 in parallel)")
                 for jid, o in res.items():
-                    if jid in cache:
+                    if jid in byid and jid in cache:
                         cache[jid]["ai"] = o
                         live_verdict(byid[jid], o, cache[jid].get("rules", []))
         progress.stage("screen", "done", f"{len(need)} screened")
-    CACHE.parent.mkdir(exist_ok=True)
-    CACHE.write_text(json.dumps(cache, ensure_ascii=False))
+    U.write_json(CACHE, cache, indent=None)
 
     for j in jobs:
         c = cache.get(j["id"], {})
@@ -322,11 +326,10 @@ def enrich(jobs, use_ai=True, log=print, max_fetch=400):
                 f["hard"] = True
                 f["label"] = "Experienced hire (Associate-level)"
         hard = [f for f in flags if f.get("hard")]
-        fit = "not_eligible" if hard else (ai.get("fit") or ("check" if not c.get("text") else "eligible"))
-        if fit == "not_eligible" and not hard and ai.get("fit") == "not_eligible":
-            pass
+        unread = use_ai and c.get("text") and not ai     # the AI read failed; it is retried on the next run
+        fit = "not_eligible" if hard else (ai.get("fit") or ("check" if unread or not c.get("text") else "eligible"))
         j.update(summary=ai.get("summary", ""), requirements=ai.get("requirements", []), start=ai.get("start", ""),
-                 flags=flags, fit=fit, reason=(hard[0]["label"] + (f': “{hard[0]["quote"]}”' if hard[0].get("quote") else "")) if hard else ai.get("reason", ""),
+                 flags=flags, fit=fit, reason=(hard[0]["label"] + (f': “{hard[0]["quote"]}”' if hard[0].get("quote") else "")) if hard else "Not screened yet, only the fixed rules ran" if unread else ai.get("reason", ""),
                  want=ai.get("interest", ""), want_reason=ai.get("interest_reason", ""),
                  has_details=bool(c.get("text")), excerpt="" if ai.get("summary") else (c.get("text", "")[:280]))
     return jobs

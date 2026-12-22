@@ -4,6 +4,7 @@
 /* ================= utilities ================= */
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const link = u => /^https?:\/\//i.test(u || "") ? esc(u) : "#";   // job links come from outside: never javascript:
 const api = async (url, body) => {
   const r = await fetch(url, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
@@ -48,6 +49,8 @@ Object.assign(S, store.get("ui", {}));
 S.closed = new Set(store.get("closed", ["Rejected"]));
 const saveUI = () => store.set("ui", { jf: S.jf, jsort: S.jsort, af: S.af });
 const appById = id => S.apps.find(a => a.id === id);
+const updates = () => (S.gmail.updates || []).filter(u => appById(u.id));   // skip ones whose application was deleted
+const tailored = (a, kind) => (a.files || []).find(f => f.kind === kind && /tailored/.test(f.name));
 const lastAt = a => (a.history?.length ? a.history[a.history.length - 1].at : a.applied) || "";
 
 /* ================= loading ================= */
@@ -55,7 +58,7 @@ async function loadJobs() { S.jobs = await api("/api/jobs"); renderJobs(); rende
 async function loadApps() { const d = await api("/api/applications"); S.apps = d.applications; S.generalFiles = d.general_files || []; renderApps(); renderHome(); renderDocs(); if (S.drawerId) renderDrawer(); }
 async function loadGmail() { S.gmail = await api("/api/gmail"); renderReview(); renderHome(); badge(); }
 function badge() {
-  const n = (S.gmail.updates?.length || 0) + (S.gmail.new?.length || 0);
+  const n = updates().length + (S.gmail.new?.length || 0);
   $("appsBadge").hidden = !n; $("appsBadge").textContent = n;
 }
 
@@ -87,7 +90,7 @@ function renderHome() {
   const todos = [];
   (S.gmail.actions || []).forEach(x => todos.push({ ic: "alert", c: x.deadline && -days(x.deadline) <= 3 ? "red" : "amber",
     t: `${x.company}: ${x.action}`, s: x.deadline ? `Due ${fmt(x.deadline)} · ${until(x.deadline)}` : "From Gmail", go: () => { showTab("apps"); } }));
-  const nSugg = (S.gmail.updates?.length || 0) + (S.gmail.new?.length || 0);
+  const nSugg = updates().length + (S.gmail.new?.length || 0);
   if (nSugg) todos.push({ ic: "mail", c: "blue", t: `Review ${nSugg} update${nSugg > 1 ? "s" : ""} found in Gmail`, s: `Checked ${ago(S.gmail.checked)}`, go: () => showTab("apps") });
   S.apps.filter(a => a.stage === "Saved" && a.deadline && -days(a.deadline) <= 7 && -days(a.deadline) >= 0)
     .forEach(a => todos.push({ ic: "clock", c: "red", t: `Apply to ${a.company}`, s: `${a.role || ""} · closes ${until(a.deadline)}`, go: () => openDrawer(a.id) }));
@@ -121,7 +124,7 @@ function renderHome() {
         <div class="card"><div class="card-h"><h2>Fresh roles worth a look</h2><button class="btn ghost sm" data-go="jobs:All">All jobs</button></div>
           ${top.length ? top.map(j => `<div class="mini">${av(j.company)}<div class="main"><div><b>${j.dream ? "★ " : ""}${esc(j.company)}</b> · ${esc(j.title)}</div>
             <div>${esc(j.summary || `Posted ${ago(j.date)}`)}${j.deadline ? ` · closes ${fmt(j.deadline)}` : ""}</div></div>
-            <a class="btn ghost sm" href="${esc(j.url)}" target="_blank" rel="noopener" title="Open posting">${icon("ext")}</a>
+            <a class="btn ghost sm" href="${link(j.url)}" target="_blank" rel="noopener" title="Open posting">${icon("ext")}</a>
             <button class="btn sm" data-save="${j.id}">${icon("bookmark")}Save</button></div>`).join("") :
             `<div class="empty" style="padding:28px">No new graduate or dream-firm roles this week.</div>`}
         </div>
@@ -170,10 +173,10 @@ function jobDetails(j) {
     ${j.summary ? `<p class="jd-sum">${esc(j.summary)}</p>` : j.excerpt ? `<p class="jd-sum muted">${esc(j.excerpt)}…</p>` :
       `<p class="jd-sum muted">${j.has_details === false ? "Couldn't read this posting automatically. Open it to check." : "Details not read yet. Press Update jobs."}</p>`}
     ${(j.requirements || []).length ? `<ul class="jd-req">${j.requirements.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
-    ${flags.filter(f => f.key !== "sponsors" || true).length ? `<div class="jd-flags">${flags.map(f => `<div class="jd-flag ${f.hard ? "hard" : f.key === "sponsors" ? "good" : "soft"}">
+    ${flags.length ? `<div class="jd-flags">${flags.map(f => `<div class="jd-flag ${f.hard ? "hard" : f.key === "sponsors" ? "good" : "soft"}">
       <b>${esc(f.label)}</b>${f.quote ? `<span>“${esc(f.quote)}”</span>` : ""}</div>`).join("")}</div>` : ""}
     <div class="jd-foot">${j.start ? `<span class="muted small">Start: ${esc(j.start)}</span>` : ""}<span class="grow"></span>
-      <a class="btn sm" href="${esc(j.url)}" target="_blank" rel="noopener">${icon("ext")}Open posting</a>
+      <a class="btn sm" href="${link(j.url)}" target="_blank" rel="noopener">${icon("ext")}Open posting</a>
       ${j.app_id ? "" : `<button class="btn sm" data-save="${j.id}">${icon("bookmark")}Save</button>
       ${fitOK(j) ? `<button class="btn accent sm" data-tailorjob="${j.id}">${icon("spark")}Tailor</button>` : ""}`}</div>
   </div>`;
@@ -202,7 +205,7 @@ function renderJobs() {
       <div class="main"><div class="l1"><span class="co">${esc(j.company)}</span>${j.dream ? '<span class="tag star">★ Dream</span>' : ""}
         ${j.ai ? '<span class="tag ai">AI</span>' : ""}${j.new && !j.undated ? '<span class="tag new">New</span>' : ""}
         ${hard ? `<span class="tag danger">${esc(hard.label)}</span>` : j.fit === "not_eligible" ? `<span class="tag danger" title="${esc(j.reason)}">Not a fit</span>` : j.want === "no" ? `<span class="tag danger" title="${esc(j.want_reason || "")}">Not for you</span>` : (j.flags || []).some(f => !f.hard && f.key !== "sponsors") ? '<span class="tag warn">Check level</span>' : j.fit === "eligible" ? '<span class="tag good">Eligible</span>' : ""}</div>
-        <a class="title" href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a>
+        <a class="title" href="${link(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a>
         <div class="l3"><span>${j.undated ? "Date unknown" : `Posted ${ago(j.date)}${j.posted ? "" : "*"}`}</span>
           ${j.deadline ? `<span class="${dl !== null && dl <= 7 ? "due" : ""}">Closes ${fmt(j.deadline)}${dl !== null && dl <= 7 ? ` · ${until(j.deadline)}` : ""}</span>` : ""}
           <span>${esc(j.location.slice(0, 42))}</span>${visaLabel(j)}</div></div>
@@ -266,7 +269,7 @@ function renderApps() {
 
 /* ---------- Gmail review ---------- */
 function renderReview() {
-  const G = S.gmail, ups = G.updates || [], news = G.new || [], acts = G.actions || [];
+  const G = S.gmail, ups = updates(), news = G.new || [], acts = G.actions || [];
   const n = ups.length + news.length;
   if (!G.checked || (!n && !acts.length)) { $("review").innerHTML = G.checked ? `<p class="muted small" style="margin:-6px 0 14px">Gmail checked ${ago(G.checked)} · nothing new.</p>` : ""; return; }
   const open = store.get("reviewOpen", true);
@@ -274,21 +277,21 @@ function renderReview() {
       <div style="display:flex;gap:6px">${ups.length > 1 && open ? `<button class="btn sm" data-gm="applyAll">Apply all ${ups.length}</button>` : ""}
       <button class="btn ghost sm" data-gm="toggle">${open ? "Hide" : "Review"}</button></div></div>
     ${open ? `${G.warning ? `<div class="note">${esc(G.warning)}</div>` : ""}
-      ${acts.map(x => `<div class="sugg"><span class="tag warn">To do</span><div class="main"><b>${esc(x.company)}</b> · ${esc(x.action)}${x.deadline ? ` · <span class="due">due ${fmt(x.deadline)}</span>` : ""}<div class="ev">${esc(x.evidence)}</div></div></div>`).join("")}
-      ${ups.map((u, i) => { const a = appById(u.id); return a ? `<div class="sugg">${av(a.company)}<div class="main"><b>${esc(a.company)}</b> <span class="muted">${esc(a.role || "")}</span><br>
+      ${acts.map((x, i) => `<div class="sugg"><span class="tag warn">To do</span><div class="main"><b>${esc(x.company)}</b> · ${esc(x.action)}${x.deadline ? ` · <span class="due">due ${fmt(x.deadline)}</span>` : ""}<div class="ev">${esc(x.evidence)}</div></div>
+        <button class="btn ghost sm" data-gm="done" data-i="${i}">Done</button></div>`).join("")}
+      ${ups.map((u, i) => { const a = appById(u.id); return `<div class="sugg">${av(a.company)}<div class="main"><b>${esc(a.company)}</b> <span class="muted">${esc(a.role || "")}</span><br>
         ${stagePill(a.stage)}<span class="arrow">→</span>${stagePill(u.stage)} <span class="t2">${esc(u.status)}</span>
         ${u.confidence && u.confidence !== "high" ? `<span class="tag warn">${esc(u.confidence)} confidence</span>` : ""}<div class="ev">${esc(u.evidence)}</div></div>
-        <div style="display:flex;gap:4px"><button class="btn sm" data-gm="apply" data-i="${i}">Apply</button><button class="btn ghost sm" data-gm="ignore" data-i="${i}">Ignore</button></div></div>` : ""; }).join("")}
+        <div style="display:flex;gap:4px"><button class="btn sm" data-gm="apply" data-i="${i}">Apply</button><button class="btn ghost sm" data-gm="ignore" data-i="${i}">Ignore</button></div></div>`; }).join("")}
       ${news.length ? `<div class="group-h" style="cursor:default">Not in your tracker <span class="count">${news.length}</span></div>` + news.map((x, i) => `<div class="sugg">${av(x.company)}
         <div class="main"><b>${esc(x.company)}</b> <span class="muted">${esc(x.role || "")}</span><br>${stagePill(x.stage)} <span class="t2">${esc(x.status)}</span><div class="ev">${esc(x.evidence)}</div></div>
         <div style="display:flex;gap:4px"><button class="btn sm" data-gm="add" data-i="${i}">Add</button><button class="btn ghost sm" data-gm="skip" data-i="${i}">Ignore</button></div></div>`).join("") : ""}` : ""}
   </div>`;
 }
-async function resolveGmail(list, index) { S.gmail = await api("/api/gmail/resolve", { list, index }); renderReview(); badge(); renderHome(); }
-async function applyUpdate(i) {
-  const u = S.gmail.updates[i];
+async function resolveGmail(list, item) { S.gmail = await api("/api/gmail/resolve", { list, item }); renderReview(); badge(); renderHome(); }
+async function applyUpdate(u) {
   await api(`/api/applications/${u.id}`, { stage: u.stage, status: u.status, _source: "gmail" });
-  await resolveGmail("updates", i);
+  await resolveGmail("updates", u);
   await loadApps();
 }
 
@@ -330,7 +333,7 @@ function renderDrawer() {
       </div></div>
     </div>
     <div class="d-foot"><button class="btn ghost danger sm" data-act="deleteApp">${icon("trash")}Delete</button>
-      ${a.link ? `<a class="btn sm" href="${esc(a.link)}" target="_blank" rel="noopener">${icon("ext")}Open posting</a>` : ""}</div>`;
+      ${a.link ? `<a class="btn sm" href="${link(a.link)}" target="_blank" rel="noopener">${icon("ext")}Open posting</a>` : ""}</div>`;
   const drop = $("drop"), fin = $("fileIn");
   ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
@@ -358,7 +361,7 @@ function renderDocs() {
     ${running.length ? `<div class="list" style="margin-bottom:14px">${running.map(a => `<div class="item" data-studio="${a.id}">${av(a.company)}<div class="main">
       <div class="l1"><span class="co">${esc(a.company)}</span></div><span class="title t2">${esc(a.role)}</span></div>
       <div class="side"><span class="spin"></span><span class="small t2">${esc(S.tasks["tailor:" + a.id].progress || "Working…")}</span></div></div>`).join("")}</div>` : ""}
-    ${packs.length ? `<div class="list">${packs.map(a => { const cv = (a.files || []).find(f => f.kind === "CV" && /tailored/.test(f.name)), cl = (a.files || []).find(f => f.kind === "Cover letter" && /tailored/.test(f.name));
+    ${packs.length ? `<div class="list">${packs.map(a => { const cv = tailored(a, "CV"), cl = tailored(a, "Cover letter");
       return `<div class="item" data-studio="${a.id}">${av(a.company)}<div class="main"><div class="l1"><span class="co">${esc(a.company)}</span></div>
         <span class="title t2">${esc(a.role)}</span><div class="l3"><span>Updated ${ago(lastAt(a))}</span>${stagePill(a.stage)}</div></div>
         <div class="side">${cv ? `<a class="btn sm" href="/files/${encodeURIComponent(cv.name)}" target="_blank" rel="noopener">${icon("down")}CV</a>` : ""}
@@ -381,11 +384,11 @@ async function openStudio(id) {
 function closeStudio() { S.studioId = null; $("studio").classList.remove("on"); document.body.style.overflow = ""; }
 function renderStudio() {
   const a = appById(S.studioId); if (!a) return closeStudio();
-  const t = S.tasks[`tailor:${a.id}`] || {}, D = S.studioData, stamp = Date.now();
+  const t = S.tasks[`tailor:${a.id}`] || {}, D = S.studioData, stamp = Date.now(), cvFile = tailored(a, "CV"), clFile = tailored(a, "Cover letter");
   const head = `<div class="st-head"><button class="icon-btn" data-act="closeStudio" title="Back (Esc)">${icon("x")}</button>${av(a.company)}
     <div class="main"><b>${esc(a.company)}</b> <span class="t2">${esc(a.role)}</span></div>
-    ${D && !t.running ? `<a class="btn sm" href="/files/${encodeURIComponent(`${S.me.file_prefix} resume ${a.company.replace(/[^\w &.-]/g, "").trim()} (tailored).pdf`)}" target="_blank" rel="noopener">${icon("down")}CV PDF</a>
-      <a class="btn sm" href="/files/${encodeURIComponent(`${S.me.file_prefix} Cover Letter ${a.company.replace(/[^\w &.-]/g, "").trim()} (tailored).pdf`)}" target="_blank" rel="noopener">${icon("down")}Letter PDF</a>
+    ${D && !t.running ? `${cvFile ? `<a class="btn sm" href="/files/${encodeURIComponent(cvFile.name)}" target="_blank" rel="noopener">${icon("down")}CV PDF</a>` : ""}
+      ${clFile ? `<a class="btn sm" href="/files/${encodeURIComponent(clFile.name)}" target="_blank" rel="noopener">${icon("down")}Letter PDF</a>` : ""}
       <button class="btn sm" data-tailor="${a.id}" title="Write fresh versions">${icon("refresh")}Regenerate</button>
       <button class="btn primary sm" data-act="saveStudio">${icon("check")}Save &amp; rebuild PDFs</button>` : ""}</div>`;
   if (t.running || !D) {
@@ -439,7 +442,7 @@ function addAppModal() {
   modal(`<form><h2>Add application</h2><p class="sub small">Log something you applied to outside the Jobs tab.</p>
     <div class="fields"><label class="full">Company<input type="text" name="company" required></label><label class="full">Role<input type="text" name="role"></label>
       <label>Stage<select class="sel" name="stage">${STAGES.map(s => `<option ${s === "Applied" ? "selected" : ""}>${s}</option>`).join("")}</select></label>
-      <label>Applied on<input type="date" name="applied" value="${new Date().toISOString().slice(0, 10)}"></label>
+      <label>Applied on<input type="date" name="applied" value="${new Date().toLocaleDateString("en-CA")}"></label>
       <label class="full">Posting link<input type="url" name="link" placeholder="https://…"></label></div>
     <div class="acts"><button type="button" class="btn ghost" data-act="closeModal">Cancel</button><button class="btn primary">Add</button></div></form>`,
     async v => { const a = await api("/api/applications/new", v); await loadApps(); toast(`Added ${a.company}`, { label: "Open", fn: () => openDrawer(a.id) }); });
@@ -511,6 +514,7 @@ async function poll() {
     if (!(prev[k]?.running && !t.running)) continue;
     if (k === "feed") { await loadJobs(); toast(t.ok ? "Jobs updated" : `Job update failed: ${t.message}`); }
     else if (k === "gmail") { await loadGmail(); toast(t.ok ? `Gmail checked: ${t.message}` : `Gmail check failed: ${t.message}`); }
+    else if (k === "morning") toast(t.ok ? "Search finished" : `Search failed: ${t.message}`);
     else if (k.startsWith("tailor:")) {
       const id = k.slice(7), a = appById(id);
       await loadApps();
@@ -529,6 +533,11 @@ async function poll() {
   }
   if (running.some(([k]) => ["feed", "gmail", "morning"].includes(k)) && !LIVE.p.running) livePoll();
   pollTimer = setTimeout(poll, running.length ? 2500 : 12000);
+}
+
+async function startTask(url) {
+  if (!(await api(url, {})).started) toast("A search is already running");
+  poll();
 }
 
 /* ================= events ================= */
@@ -561,14 +570,15 @@ document.addEventListener("click", async e => {
     if (d.gm) {
       const i = +d.i;
       if (d.gm === "toggle") { store.set("reviewOpen", !store.get("reviewOpen", true)); return renderReview(); }
-      if (d.gm === "apply") { await applyUpdate(i); return toast("Updated"); }
-      if (d.gm === "ignore") return resolveGmail("updates", i);
-      if (d.gm === "skip") return resolveGmail("new", i);
-      if (d.gm === "add") { const x = S.gmail.new[i]; await api("/api/applications/new", { ...x, status: x.status }); await resolveGmail("new", i); await loadApps(); return toast(`Added ${x.company}`); }
-      if (d.gm === "applyAll") { let n = 0; while ((S.gmail.updates || []).some(u => appById(u.id))) { const i2 = S.gmail.updates.findIndex(u => appById(u.id)); await applyUpdate(i2); n++; } return toast(`Applied ${n} updates`); }
+      if (d.gm === "apply") { await applyUpdate(updates()[i]); return toast("Updated"); }
+      if (d.gm === "ignore") return resolveGmail("updates", updates()[i]);
+      if (d.gm === "skip") return resolveGmail("new", S.gmail.new[i]);
+      if (d.gm === "done") return resolveGmail("actions", S.gmail.actions[i]);
+      if (d.gm === "add") { const x = S.gmail.new[i]; await api("/api/applications/new", x); await resolveGmail("new", x); await loadApps(); return toast(`Added ${x.company}`); }
+      if (d.gm === "applyAll") { let n = 0; for (const u of updates()) { await applyUpdate(u); n++; } return toast(`Applied ${n} updates`); }
     }
     const act = d.act;
-    if (act === "updateJobs") { await api("/api/jobs/update", {}); return poll(); }
+    if (act === "updateJobs") return startTask("/api/jobs/update");
     if (act === "closeDrawer") return closeDrawer();
     if (act === "closeStudio") return closeStudio();
     if (act === "closeModal") return closeModal();
@@ -577,9 +587,9 @@ document.addEventListener("click", async e => {
   } catch (err) { toast(err.message); }
 });
 $("tabs").addEventListener("click", e => { const b = e.target.closest("[data-tab]"); if (b) showTab(b.dataset.tab); });
-$("updateJobs").onclick = async () => { await api("/api/jobs/update", {}); poll(); };
-$("checkGmail").onclick = async () => { await api("/api/gmail/check", {}); poll(); };
-$("runSearch").onclick = async () => { LIVE.seen.clear(); await api("/api/search/run", {}); poll(); setTimeout(livePoll, 800); };
+$("updateJobs").onclick = () => startTask("/api/jobs/update");
+$("checkGmail").onclick = () => startTask("/api/gmail/check");
+$("runSearch").onclick = async () => { LIVE.seen.clear(); await startTask("/api/search/run"); setTimeout(livePoll, 800); };
 $("taskPill").onclick = () => showTab("live");
 $("addApp").onclick = addAppModal;
 $("newTailor").onclick = tailorModal;

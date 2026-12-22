@@ -59,6 +59,15 @@ def read_json(path, default=None):
         return default
 
 
+def write_json(path, data, indent=1):
+    """Write to a temp file, then swap it in: a crash or a reader never sees half a file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=indent, ensure_ascii=False))
+    tmp.replace(path)
+
+
 def settings():
     """settings.json merged over the template's defaults."""
     base = read_json(TEMPLATES / "settings.json", {}) or {}

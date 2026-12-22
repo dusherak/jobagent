@@ -8,7 +8,6 @@ import hashlib
 import json
 import mimetypes
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -43,11 +42,7 @@ def read_json(p, default):
     return json.loads(p.read_text()) if p.exists() else default
 
 
-def write_json(p, d):
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=2, ensure_ascii=False))
-    tmp.replace(p)
+write_json = U.write_json
 
 
 def load_apps():
@@ -77,17 +72,18 @@ def attach(app, name, kind):
 TASKS = {"feed": {"running": False}, "gmail": {"running": False}}
 
 
-def run_task(name, fn, timeout=1500):
-    """Run fn(log) in a thread; fn returns a short message."""
-    t = TASKS.setdefault(name, {"running": False})
-    if t["running"]:
-        return False
+def run_task(name, fn):
+    """Run fn(log) in a thread; fn returns a short message. False if it can't start now."""
+    with LOCK:
+        t = TASKS.setdefault(name, {"running": False})
+        if t["running"] or (name in ("feed", "gmail") and TASKS.get("morning", {}).get("running")):
+            return False                                # "morning" already runs both of those
+        t.update(running=True, started=now(), finished=None, ok=None, message="", progress="")
 
     def log(msg):
         t["progress"] = msg
 
     def work():
-        t.update(running=True, started=now(), finished=None, ok=None, message="", progress="")
         try:
             t["message"] = fn(log) or ""
             t["ok"] = True
@@ -124,8 +120,7 @@ def tailor_task(app_id):
     def fn(log):
         with LOCK:
             app = dict(find_app(load_apps(), app_id))
-        tailor_mod.tailor(app, app.get("link", ""), log)
-        finish_pack(app_id)
+        finish_pack(app_id, tailor_mod.tailor(app, app.get("link", ""), log))
         return "Documents ready"
     return fn
 
@@ -134,18 +129,16 @@ def rerender_task(app_id):
     def fn(log):
         with LOCK:
             app = dict(find_app(load_apps(), app_id))
-        tailor_mod.render(app, PACKS / app_id, log)
-        finish_pack(app_id)
+        finish_pack(app_id, tailor_mod.render(app, PACKS / app_id, log))
         return "PDFs rebuilt"
     return fn
 
 
-def finish_pack(app_id):
+def finish_pack(app_id, names):
     with LOCK:
         d = load_apps()
         app = find_app(d, app_id)
-        company = re.sub(r"[^\w &.-]", "", app["company"]).strip()
-        names = tailor_mod.pdf_names(company)
+        app["files"] = [f for f in app.get("files", []) if not re.search(r"\(tailored[^)]*\)\.pdf$", f["name"])]
         attach(app, names["cv"], "CV")
         attach(app, names["cl"], "Cover letter")
         app["tailored"] = True
@@ -172,10 +165,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _refused(self):
+        """Other websites open in the browser can reach 127.0.0.1 too: only answer requests from our own page."""
+        host, origin = self.headers.get("Host", ""), self.headers.get("Origin")
+        if host.rsplit(":", 1)[0] in ("127.0.0.1", "localhost") and origin in (None, f"http://{host}"):
+            return False
+        self._send(403, {"error": "refused"})
+        return True
+
     def _body(self):
         return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
 
     def do_GET(self):
+        if self._refused():
+            return
         url = urlparse(self.path)
         path = unquote(url.path)
         if path in ("/", "/index.html"):
@@ -223,23 +226,23 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if self._refused():
+            return
         url = urlparse(self.path)
         path = url.path
         if path == "/api/jobs/update":
             return self._send(200, {"started": run_task("feed", feed_task)})
         if path == "/api/search/run":
-            if any(TASKS.get(k, {}).get("running") for k in ("feed", "gmail", "morning")):
-                return self._send(200, {"started": False})
-            return self._send(200, {"started": run_task("morning", morning_task, timeout=3600)})
+            with LOCK:
+                busy = any(TASKS[k]["running"] for k in ("feed", "gmail"))
+                return self._send(200, {"started": not busy and run_task("morning", morning_task)})
         if path == "/api/gmail/check":
             return self._send(200, {"started": run_task("gmail", gmail_task)})
         if path == "/api/gmail/resolve":            # remove an item from the suggestions once handled
             b = self._body()
             with LOCK:
                 g = read_json(GMAIL_OUT, {"updates": [], "new": [], "actions": []})
-                lst = g.get(b["list"], [])
-                if 0 <= b["index"] < len(lst):
-                    lst.pop(b["index"])
+                g[b["list"]] = [x for x in g.get(b["list"], []) if x != b["item"]]
                 write_json(GMAIL_OUT, g)
             return self._send(200, g)
 
@@ -285,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
                     d["applications"].append(app)
                     write_json(APPS, d)
                 if j.get("tailor"):
-                    run_task(f"tailor:{app['id']}", tailor_task(app["id"]), timeout=900)
+                    run_task(f"tailor:{app['id']}", tailor_task(app["id"]))
                 return self._send(200, app)
             if path == "/api/applications/new":
                 b = self._body()
@@ -308,8 +311,8 @@ class Handler(BaseHTTPRequestHandler):
                         write_json(pack / "cv.json", b["cv"])
                     if "cover_letter" in b:
                         write_json(pack / "cl.json", b["cover_letter"])
-                    return self._send(200, {"started": run_task(f"tailor:{app_id}", rerender_task(app_id), timeout=300)})
-                return self._send(200, {"started": run_task(f"tailor:{app_id}", tailor_task(app_id), timeout=900)})
+                    return self._send(200, {"started": run_task(f"tailor:{app_id}", rerender_task(app_id))})
+                return self._send(200, {"started": run_task(f"tailor:{app_id}", tailor_task(app_id))})
             m = re.fullmatch(r"/api/applications/([\w-]+)(/delete)?", path)
             if m:
                 d = load_apps()

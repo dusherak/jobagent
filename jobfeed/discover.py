@@ -239,14 +239,12 @@ def main(force=False):
         missing = still
 
     if added:
-        SOURCES.write_text(json.dumps(sources, indent=2, ensure_ascii=False) + "\n")
-    STATE.parent.mkdir(exist_ok=True)
-    STATE.write_text(json.dumps(checked, indent=1))
+        U.write_json(SOURCES, sources, indent=2)
+    U.write_json(STATE, checked)
     gaps = [m for m in missing if m["why"] == "dream firm"]
     for g in gaps:
         progress.event("fail", "Dream firm not covered", "Its careers site can't be read automatically; check it by hand" + (f": {g['url']}" if g.get("url") else ""), company=g["name"])
-    REPORT.parent.mkdir(exist_ok=True)
-    REPORT.write_text(json.dumps({"run": date.today().isoformat(), "checked": len(todo), "added": added, "not_found": missing}, indent=1, ensure_ascii=False))
+    U.write_json(REPORT, {"run": date.today().isoformat(), "checked": len(todo), "added": added, "not_found": missing})
     msg = f"Discovery: checked {len(todo)} firms, added {len(added)} new job boards" + (f", {len(gaps)} dream firms still need checking by hand" if gaps else "")
     progress.stage("discover", "done", msg)
     progress.finish(True, msg, final=False)

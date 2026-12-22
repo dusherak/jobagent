@@ -51,6 +51,11 @@ Change which employers are read in `config/sources.json`, the title and location
 - `jobfeed/discover.py`: weekly search for job boards of firms you care about.
 - `webapp/`: the local website (Jobs, Applications, Documents, Live tabs), the tailoring studio and the read-only Gmail check.
 
+## Tests
+```bash
+python3 -m unittest discover tests      # offline, uses a temporary user folder
+```
+
 ## Status
 Early. The defaults are UK-focused (sponsor register, Reed, TargetJobs). PRs for other countries and presets are welcome.
 

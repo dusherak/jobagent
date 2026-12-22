@@ -1,6 +1,6 @@
 """Tailor a CV + cover letter to one job posting.
 
-Called by the server in a background thread: tailor(app, job_url) -> pack dir.
+Called by the server in a background thread: tailor(app, job_url) -> PDF names.
 Uses the `claude` CLI (your Claude plan). Claude may only use WebFetch/WebSearch (read-only research);
 file editing, shell and all Gmail/Drive tools are blocked. Output is checked for invented facts before rendering.
 """
@@ -34,7 +34,7 @@ def slug(s):
 
 def fetch_posting(url):
     """Plain-text version of the job page (empty if the page needs JavaScript or blocks scripts)."""
-    if not url:
+    if not re.match(r"https?://", url or ""):      # urlopen would also read file:// paths
         return ""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
@@ -117,16 +117,20 @@ def build_prompt(company, role, url, posting):
 def verify(cv, master):
     """Flag anything that looks invented: unknown employers or numbers not in the master CV."""
     warnings = []
-    master_text = json.dumps(master, ensure_ascii=False)
+
+    def texts(x):
+        return [x] if isinstance(x, str) else [t for v in (x.values() if isinstance(x, dict) else x or []) for t in texts(v)]
+
+    def numbers(s):                                # "1,200" and "1200" are the same number
+        return [n.strip(".,").replace(",", "") for n in re.findall(r"\d[\d.,]*", s)]
+    known = {n for t in texts(master) for n in numbers(t)}
     known_orgs = {en["org"] for s in master["sections"] for en in s["entries"]} | {r["org"] for r in master.get("reserve", [])}
     for s in cv.get("sections", []):
         for en in s.get("entries", []):
             if en.get("org") not in known_orgs:
                 warnings.append(f"Unknown entry '{en.get('org')}' — not in master CV")
-            for b in en.get("bullets", []):
-                for num in re.findall(r"\d[\d.,]*", b):
-                    if num.strip(".,") not in master_text:
-                        warnings.append(f"Number '{num}' in “{b[:70]}…” isn't in the master CV")
+    for t in texts(cv):
+        warnings += [f"Number '{n}' in “{t[:70]}…” isn't in the master CV" for n in numbers(t) if n not in known]
     return warnings
 
 
@@ -155,17 +159,18 @@ def tailor(app, job_url, log=lambda m: None):
     cv.setdefault("address", master.get("address"))
     meta = {"company": app["company"], "role": app.get("role", ""), "url": job_url, "created": date.today().isoformat(),
             "changes": out.get("changes", []), "ats": out.get("ats", {}), "fact_check": out.get("fact_check", []),
-            "honest_assessment": out.get("honest_assessment", ""), "warnings": verify(cv, master)}
-    (pack / "cv.json").write_text(json.dumps(cv, ensure_ascii=False, indent=1))
-    (pack / "cl.json").write_text(json.dumps(out["cover_letter"], ensure_ascii=False, indent=1))
-    (pack / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
-    render(app, pack, log)
-    return pack
+            "honest_assessment": out.get("honest_assessment", "")}
+    U.write_json(pack / "cv.json", cv)
+    U.write_json(pack / "cl.json", out["cover_letter"])
+    U.write_json(pack / "meta.json", meta)
+    return render(app, pack, log)
 
 
-def pdf_names(company):
+def pdf_names(app):
+    """The application id keeps two roles at one company from overwriting each other's documents."""
     p = U.file_prefix()
-    return {"cv": f"{p} resume {company} (tailored).pdf", "cl": f"{p} Cover Letter {company} (tailored).pdf"}
+    what = " ".join(re.sub(r"[^\w &.-]", "", app.get(k) or "").strip()[:45] for k in ("company", "role")).strip()
+    return {"cv": f"{p} resume {what} (tailored {app['id']}).pdf", "cl": f"{p} Cover Letter {what} (tailored {app['id']}).pdf"}
 
 
 def render(app, pack, log=lambda m: None):
@@ -177,9 +182,9 @@ def render(app, pack, log=lambda m: None):
     info = json.loads(r.stdout.strip().splitlines()[-1])
     meta = json.loads(read(pack / "meta.json") or "{}")
     meta["render"] = info
-    (pack / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
-    company = re.sub(r"[^\w &.-]", "", app["company"]).strip()
-    names = pdf_names(company)
+    meta["warnings"] = verify(json.loads(read(pack / "cv.json")), json.loads(read(CV_DIR / "master.json")))   # also after hand edits
+    U.write_json(pack / "meta.json", meta)
+    names = pdf_names(app)
     FILES.mkdir(parents=True, exist_ok=True)
     for k, n in names.items():
         if (pack / f"{k}.pdf").exists():
