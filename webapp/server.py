@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import userdata as U  # noqa: E402
 import docs  # noqa: E402
+import practice  # noqa: E402
 import tailor as tailor_mod  # noqa: E402
 import gmail as gmail_mod  # noqa: E402
 
@@ -134,6 +135,14 @@ def rerender_task(app_id):
     return fn
 
 
+def practice_task(app_id, step):    # step: practice.questions or practice.feedback
+    def fn(log):
+        with LOCK:
+            app = dict(find_app(load_apps(), app_id))
+        return step(app, log)
+    return fn
+
+
 def finish_pack(app_id, names):
     with LOCK:
         d = load_apps()
@@ -206,6 +215,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, read_json(DATA_DIR / "progress.json", {}))
         if path == "/api/gmail":
             return self._send(200, read_json(GMAIL_OUT, {"updates": [], "new": [], "actions": [], "checked": None}))
+        m = re.fullmatch(r"/api/practice/([\w-]+)", path)
+        if m:
+            return self._send(200, {**practice.load(m.group(1)), "weak": practice.weak_spots()})
         m = re.fullmatch(r"/api/tailor/([\w-]+)(?:/(cv|cl)\.html)?", path)
         if m:
             pack = PACKS / m.group(1)
@@ -299,6 +311,22 @@ class Handler(BaseHTTPRequestHandler):
                 d["applications"].append(app)
                 write_json(APPS, d)
                 return self._send(200, app)
+            m = re.fullmatch(r"/api/practice/([\w-]+)(/answer|/feedback)?", path)
+            if m:
+                app_id, task = m.group(1), f"practice:{m.group(1)}"
+                if not find_app(load_apps(), app_id):
+                    return self._send(404, {"error": "unknown application"})
+                if TASKS.get(task, {}).get("running"):
+                    return self._send(409, {"error": "Still working on the last one. Try again in a moment."})
+                if m.group(2) == "/answer":
+                    b = self._body()
+                    answer = str(b.get("answer", "")).strip()[:8000]
+                    if len(answer.split()) < 10:
+                        return self._send(400, {"error": "Say a bit more first (at least 10 words)"})
+                    if not practice.add_attempt(app_id, b.get("q"), answer, max(0, int(b.get("seconds") or 0)), bool(b.get("spoken"))):
+                        return self._send(404, {"error": "unknown question"})
+                step = practice.feedback if m.group(2) else practice.questions
+                return self._send(200, {"started": run_task(task, practice_task(app_id, step))})
             m = re.fullmatch(r"/api/tailor/([\w-]+)(/save)?", path)
             if m:
                 app_id = m.group(1)

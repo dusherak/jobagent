@@ -12,7 +12,9 @@ on the user's copy is the one that is read and written.
 
 import json
 import os
+import re
 import shutil
+import subprocess
 from pathlib import Path
 
 CODE = Path(__file__).resolve().parent
@@ -90,6 +92,22 @@ def city():
 
 def model(job, fallback="sonnet"):
     return (read_json(config("models.json"), {}) or {}).get(job, fallback)
+
+
+def ask(prompt, job, timeout=420):
+    """Ask Claude for JSON, with every tool blocked (prompts here contain untrusted postings). `job` picks the model."""
+    claude = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
+    blocked = ("Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,mcp__claude_ai_Gmail,mcp__claude_ai_Google_Drive,"
+               "mcp__claude_ai_Google_Calendar,mcp__claude_ai_Claude_Docs")
+    r = subprocess.run([claude, "-p", prompt, "--model", model(job), "--output-format", "json", "--max-turns", "1",
+                        "--disallowedTools", blocked], cwd=CODE, capture_output=True, text=True, timeout=timeout)
+    if r.returncode:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-200:])
+    m = re.search(r"\[.*\]|\{.*\}", json.loads(r.stdout).get("result", ""), re.S)
+    try:
+        return json.loads(m.group(0))
+    except (AttributeError, ValueError):
+        raise RuntimeError("Claude didn't return a usable answer. Try again.") from None
 
 
 def profile():

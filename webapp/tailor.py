@@ -114,23 +114,29 @@ def build_prompt(company, role, url, posting):
                          style=read(CV_DIR / "examples" / "style_notes.md") or "(none)", own=read(CV_DIR / "own_letters.md")[:9000])
 
 
+def texts(x):
+    """Every string inside nested dicts and lists."""
+    return [x] if isinstance(x, str) else [t for v in (x.values() if isinstance(x, dict) else x or []) for t in texts(v)]
+
+
+def new_numbers(text, master):
+    """Numbers in the text that the master CV doesn't contain ("1,200" and "1200" are the same number)."""
+    def numbers(s):
+        return [n.strip(".,").replace(",", "") for n in re.findall(r"\d[\d.,]*", s)]
+    known = {n for t in texts(master) for n in numbers(t)}
+    return [n for n in numbers(text) if n not in known]
+
+
 def verify(cv, master):
     """Flag anything that looks invented: unknown employers or numbers not in the master CV."""
     warnings = []
-
-    def texts(x):
-        return [x] if isinstance(x, str) else [t for v in (x.values() if isinstance(x, dict) else x or []) for t in texts(v)]
-
-    def numbers(s):                                # "1,200" and "1200" are the same number
-        return [n.strip(".,").replace(",", "") for n in re.findall(r"\d[\d.,]*", s)]
-    known = {n for t in texts(master) for n in numbers(t)}
     known_orgs = {en["org"] for s in master["sections"] for en in s["entries"]} | {r["org"] for r in master.get("reserve", [])}
     for s in cv.get("sections", []):
         for en in s.get("entries", []):
             if en.get("org") not in known_orgs:
                 warnings.append(f"Unknown entry '{en.get('org')}' — not in master CV")
     for t in texts(cv):
-        warnings += [f"Number '{n}' in “{t[:70]}…” isn't in the master CV" for n in numbers(t) if n not in known]
+        warnings += [f"Number '{n}' in “{t[:70]}…” isn't in the master CV" for n in new_numbers(t, master)]
     return warnings
 
 

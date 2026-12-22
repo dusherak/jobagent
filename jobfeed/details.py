@@ -13,8 +13,6 @@ import hashlib
 import html
 import json
 import re
-import shutil
-import subprocess
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -232,17 +230,8 @@ def model(job):
 
 
 def ai_batch(items):
-    claude = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
-    profile = U.profile()
     postings = "\n\n".join(f"### id={i['id']} | {i['company']} | {i['title']} | {i['location']}\n{focus(i['text'])}" for i in items)
-    blocked = "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,mcp__claude_ai_Gmail,mcp__claude_ai_Google_Drive,mcp__claude_ai_Google_Calendar,mcp__claude_ai_Claude_Docs"
-    r = subprocess.run([claude, "-p", AI_PROMPT.format(postings=postings, profile=profile, name=U.name()), "--model", model("screening"), "--output-format", "json",
-                        "--max-turns", "1", "--disallowedTools", blocked], cwd=HERE, capture_output=True, text=True, timeout=420)
-    if r.returncode:
-        raise RuntimeError((r.stderr or r.stdout)[-200:])
-    result = json.loads(r.stdout).get("result", "")
-    m = re.search(r"\[.*\]", result, re.S)
-    return {o["id"]: o for o in json.loads(m.group(0))} if m else {}
+    return {o["id"]: o for o in U.ask(AI_PROMPT.format(postings=postings, profile=U.profile(), name=U.name()), "screening")}
 
 
 # ---------- main entry ----------

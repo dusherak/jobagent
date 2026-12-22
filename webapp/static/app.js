@@ -94,7 +94,7 @@ function renderHome() {
   if (nSugg) todos.push({ ic: "mail", c: "blue", t: `Review ${nSugg} update${nSugg > 1 ? "s" : ""} found in Gmail`, s: `Checked ${ago(S.gmail.checked)}`, go: () => showTab("apps") });
   S.apps.filter(a => a.stage === "Saved" && a.deadline && -days(a.deadline) <= 7 && -days(a.deadline) >= 0)
     .forEach(a => todos.push({ ic: "clock", c: "red", t: `Apply to ${a.company}`, s: `${a.role || ""} · closes ${until(a.deadline)}`, go: () => openDrawer(a.id) }));
-  S.apps.filter(a => a.stage === "Interview").forEach(a => todos.push({ ic: "check", c: "blue", t: `Prepare: ${a.company} interview`, s: a.status, go: () => openDrawer(a.id) }));
+  S.apps.filter(a => a.stage === "Interview").forEach(a => todos.push({ ic: "check", c: "blue", t: `Practise: ${a.company} interview`, s: a.status || a.role, go: () => openPractice(a.id) }));
   S.apps.filter(a => a.stage === "Saved" && !a.deadline).slice(0, 3).forEach(a => todos.push({ ic: "bookmark", c: "", t: `Saved: ${a.company}`, s: a.role || "Decide and apply", go: () => openDrawer(a.id) }));
 
   const top = jobs.filter(j => fitOK(j) && j.fit !== "check" && !j.app_id && !j.undated && (j.dream || j.tier === "grad") && days(j.date) <= 7)
@@ -325,6 +325,7 @@ function renderDrawer() {
           `<button class="btn accent" data-tailor="${a.id}">${icon("spark")}${a.tailored ? "Regenerate tailored CV & letter" : "Tailor CV & cover letter"}</button>`}
           ${!a.link ? `<p class="muted small" style="margin:6px 0 0">Tip: add the posting link first so the documents match the job description.</p>` : ""}
           ${t.ok === false ? `<p class="due small" style="margin:6px 0 0">Last attempt failed: ${esc(t.message)}</p>` : ""}</div></div>
+      <div class="d-sec"><h3>Interview practice</h3><button class="btn" data-practice="${a.id}">${icon("mic")}Practise for this role</button></div>
       <div class="d-sec"><h3>Notes</h3><textarea class="inp" data-field="notes" rows="3" placeholder="Contacts, referral, interview prep…">${esc(a.notes || "")}</textarea></div>
       <div class="d-sec"><h3>Timeline</h3><div class="timeline">
         ${[...(a.history || [])].reverse().map(h => `<div class="tl" style="--c:${h.stage ? SC(h.stage) : "var(--muted)"}">
@@ -430,6 +431,127 @@ async function saveStudio() {
   S.studioData = null; poll(); renderStudio();
 }
 
+/* ================= INTERVIEW PRACTICE ================= */
+const QT = { motivation: "Motivation", competency: "Competency", technical: "Technical", commercial: "Commercial awareness" };
+const SCORE_LABEL = { answer: "Answered the question", evidence: "Evidence", structure: "Structure", fit: "Fit for the role" };
+const PREP = 30;                                   // seconds to think, as in most video interviews
+const avg = f => { const v = Object.values(f.scores); return v.reduce((a, b) => a + b, 0) / v.length; };
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+const P = { id: null, data: null, q: null, phase: "idle", start: 0, seconds: 0, draft: "", spoken: false, redo: false, rec: null, drafts: {} };   // drafts: unsent answers by "app:question"
+let prTimer;
+const attemptsFor = q => P.data.attempts.filter(a => a.q === q);
+const lastScore = q => { const a = attemptsFor(q).filter(a => a.feedback).pop(); return a ? avg(a.feedback) : null; };
+function nextQuestion() {                          // unanswered first, then the weakest answer
+  const qs = P.data.questions;
+  return (qs.find(q => !attemptsFor(q.id).length) || [...qs].sort((a, b) => (lastScore(a.id) ?? 0) - (lastScore(b.id) ?? 0))[0])?.id;
+}
+const keepDraft = () => { if (P.q) P.drafts[`${P.id}:${P.q}`] = P.draft; };
+function pickQuestion(id) {
+  stopAnswer(); keepDraft();
+  const draft = P.drafts[`${P.id}:${id}`] || "";
+  Object.assign(P, { q: id, phase: "idle", seconds: 0, draft, spoken: false, redo: !!draft }); renderPractice();
+}
+async function openPractice(id) {
+  closeDrawer(); Object.assign(P, { id, data: null, q: null, draft: "", phase: "idle" });
+  $("practice").classList.add("on"); document.body.style.overflow = "hidden";
+  renderPractice(); await loadPractice();
+}
+async function loadPractice() {
+  P.data = await api(`/api/practice/${P.id}`);
+  if (!P.data.questions.some(q => q.id === P.q)) return pickQuestion(nextQuestion());
+  if (!P.draft && P.phase === "idle") renderPractice();       // never redraw under someone who is typing
+}
+function closePractice() { stopAnswer(); keepDraft(); P.id = P.q = null; $("practice").classList.remove("on"); document.body.style.overflow = ""; }
+function stopAnswer() {
+  clearInterval(prTimer);
+  if (P.phase === "answer") P.seconds = Math.round((Date.now() - P.start) / 1000);
+  if (P.rec) { const r = P.rec; P.rec = null; r.stop(); }
+}
+function startPrep() { P.phase = "prep"; P.start = Date.now(); clearInterval(prTimer); prTimer = setInterval(tick, 250); renderPractice(); }
+function startAnswer() { P.phase = "answer"; P.start = Date.now(); clearInterval(prTimer); prTimer = setInterval(tick, 250); renderPractice(); $("prText")?.focus(); }
+function tick() {
+  const s = Math.floor((Date.now() - P.start) / 1000), el = $("prClock"); if (!el) return;
+  if (P.phase === "prep") { if (s >= PREP) return startAnswer(); el.textContent = mmss(PREP - s); return; }
+  const limit = P.data.questions.find(q => q.id === P.q).seconds;
+  el.textContent = `${mmss(s)} / ${mmss(limit)}`; el.classList.toggle("due", s > limit);
+}
+function toggleMic() {
+  if (P.rec) { const r = P.rec; P.rec = null; r.stop(); return renderPractice(); }
+  const r = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+  Object.assign(r, { lang: "en-GB", continuous: true, interimResults: false });
+  r.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) P.draft = `${P.draft} ${e.results[i][0].transcript}`.trim();
+    P.spoken = true; if ($("prText")) $("prText").value = P.draft;
+  };
+  r.onerror = e => { if (e.error !== "no-speech") { P.rec = null; toast(e.error === "not-allowed" ? "Microphone blocked. Allow it in your browser, or type instead." : `Voice stopped (${e.error}). You can type instead.`); renderPractice(); } };
+  r.onend = () => { if (P.rec === r) r.start(); };   // the browser stops after a pause: keep listening until told otherwise
+  P.rec = r; r.start();
+  if (P.phase !== "answer") startAnswer(); else renderPractice();
+}
+async function sendAnswer() {
+  stopAnswer(); P.phase = "idle";
+  await api(`/api/practice/${P.id}/answer`, { q: P.q, answer: P.draft, seconds: P.seconds, spoken: P.spoken }).catch(e => { renderPractice(); throw e; });
+  delete P.drafts[`${P.id}:${P.q}`];
+  Object.assign(P, { draft: "", redo: false, seconds: 0, spoken: false });
+  await poll(); await loadPractice();
+}
+function feedbackHTML(a) {
+  const f = a.feedback;
+  const chips = [`${a.words} words`, a.seconds ? mmss(a.seconds) : "", a.wpm ? `${a.wpm} words a minute${a.wpm > 170 ? " (fast)" : a.wpm < 110 ? " (slow)" : ""}` : "", a.fillers ? `${a.fillers} filler word${a.fillers > 1 ? "s" : ""}` : ""].filter(Boolean);
+  return `<div class="pr-fb"><div class="verdict"><b>${avg(f).toFixed(1)} / 5.</b> ${esc(f.verdict)}</div>
+    <div class="pr-scores">${Object.entries(f.scores).map(([k, v]) => `<div><span>${SCORE_LABEL[k]}</span><div class="lv-bar"><i style="width:${v * 20}%"></i></div><b>${v}</b></div>`).join("")}</div>
+    <p class="muted small">${chips.join(" · ")}</p>
+    ${f.check_mine?.length ? `<div class="warnbox">You said ${f.check_mine.map(n => `<b>${esc(n)}</b>`).join(", ")}, which isn't in your CV. Be sure you can back it up.</div>` : ""}
+    ${f.good.length ? `<h3>Keep</h3><ul>${f.good.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    ${f.fix.length ? `<h3>Fix</h3><ul>${f.fix.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    <details><summary><h3>A stronger version ${icon("chev")}</h3></summary><p class="pr-strong">${esc(f.stronger)}</p>
+      ${f.check_stronger?.length ? `<div class="warnbox">Contains ${f.check_stronger.map(n => `<b>${esc(n)}</b>`).join(", ")}, which isn't in your answer or CV. Don't use it unless it's true.</div>` : ""}</details>
+    ${f.follow_up ? `<h3>They might ask next</h3><p>${esc(f.follow_up)}</p>` : ""}
+    <details><summary><h3>What you said ${icon("chev")}</h3></summary><p class="t2">${esc(a.answer)}</p></details></div>`;
+}
+function renderPractice() {
+  const a = appById(P.id); if (!a) return closePractice();
+  const t = S.tasks[`practice:${a.id}`] || {}, D = P.data, qs = D?.questions || [];
+  const scored = qs.map(q => lastScore(q.id)).filter(s => s !== null);
+  const head = `<div class="st-head"><button class="icon-btn" data-act="closePractice" title="Back (Esc)">${icon("x")}</button>${av(a.company)}
+    <div class="main"><b>${esc(a.company)}</b> <span class="t2">Interview practice</span></div>
+    ${qs.length && !t.running ? `<button class="btn sm" data-act="moreQuestions">${icon("plus")}8 more questions</button>` : ""}</div>`;
+  const failed = t.ok === false ? `<div class="warnbox">That didn't work: ${esc(t.message)}</div>` : "";
+  if (!D || (!qs.length)) {
+    $("practice").innerHTML = head + `<div class="wait">${!D ? `<span class="spin"></span>` : t.running ? `<span class="spin"></span><div><b>${esc(t.progress || "Working…")}</b><br><span class="muted small">Usually under a minute.</span></div>` :
+      `<div><b>Practise for this interview</b><p class="t2" style="max-width:440px">Eight questions written from the posting and your CV. Answer out loud or by typing, get scored honestly, then try again. Your weakest areas come up more often.</p>
+        <p class="muted small">For practice only. Many employers ban AI help in live interviews and tests.</p></div>${failed}<button class="btn accent" data-act="moreQuestions">${icon("spark")}Write my questions</button>`}</div>`;
+    return;
+  }
+  const q = qs.find(x => x.id === P.q), tries = attemptsFor(q.id), last = tries[tries.length - 1];
+  const showing = last && !P.redo, waiting = last && !last.feedback;
+  const canSpeak = "SpeechRecognition" in window || "webkitSpeechRecognition" in window;
+  const limit = mmss(q.seconds);
+  let body;
+  if (showing && waiting) body = t.running ? `<div class="wait"><span class="spin"></span><div>${esc(t.progress || "Reading your answer…")}</div></div>` :
+    `${failed}<p class="t2">Your answer is saved but has no feedback yet.</p><button class="btn accent" data-act="retryFeedback">${icon("refresh")}Get feedback</button>`;
+  else if (showing) body = `${feedbackHTML(last)}<div class="pr-acts"><button class="btn accent" data-act="nextQ">Next question</button><button class="btn" data-act="redoQ">${icon("refresh")}Try again</button></div>`;
+  else if (P.phase === "prep") body = `<div class="pr-prep"><span class="muted">Think it through</span><b id="prClock">${mmss(PREP)}</b><button class="btn accent" data-act="startAnswer">Start answering</button></div>`;
+  else body = `<div class="pr-bar">${P.phase === "answer" ? `<b id="prClock">0:00 / ${limit}</b>` : `<button class="btn" data-act="startPrep">${icon("clock")}Timed: ${PREP}s to think, ${limit} to answer</button>`}
+      <span class="grow"></span>${canSpeak ? `<button class="btn ${P.rec ? "accent" : ""}" data-act="mic" aria-pressed="${!!P.rec}">${icon("mic")}${P.rec ? "Listening… press to stop" : "Speak"}</button>` : ""}</div>
+    <textarea class="inp" id="prText" rows="9" aria-label="Your answer" placeholder="${canSpeak ? "Speak or type your answer…" : "Type your answer as you would say it…"}">${esc(P.draft)}</textarea>
+    ${canSpeak ? `<p class="muted small">Speaking uses your browser's speech recognition. In Chrome that sends the audio to Google; type instead if you'd rather not.</p>` : ""}
+    <div class="pr-acts"><button class="btn primary" data-act="sendAnswer" ${t.running ? "disabled" : ""}>Get feedback</button>${last ? `<button class="btn ghost" data-act="cancelRedo">Back to feedback</button>` : ""}</div>`;
+  const weak = Object.entries(D.weak || {}).sort((x, y) => x[1] - y[1]);
+  $("practice").innerHTML = head + `<div class="st-body"><div class="pr-main"><div class="pr-q"><span class="tag">${QT[q.type]}</span>${tries.length ? `<span class="muted small">Attempt ${tries.length + (showing ? 0 : 1)}</span>` : ""}
+      <h1>${esc(q.question)}</h1>
+      ${showing ? `<p class="muted small">A strong answer covers: ${q.covers.map(esc).join(" · ")}</p>` : ""}</div>${body}</div>
+    <div class="st-side"><div class="d-sec"><h3>Progress <span class="wc">${scored.length} of ${qs.length} answered</span></h3>
+        ${scored.length ? `<p class="pr-avg"><b>${(scored.reduce((x, y) => x + y, 0) / scored.length).toFixed(1)}</b> <span class="muted">average out of 5</span></p>` : `<p class="muted small">Your scores appear here.</p>`}
+        ${t.running && !waiting ? `<p class="t2 small"><span class="spin" style="display:inline-block;vertical-align:-2px"></span> ${esc(t.progress || "Working…")}</p>` : ""}
+        ${D.posting_read ? "" : `<p class="muted small">The posting couldn't be read, so these questions are based on the role title and your CV.</p>`}</div>
+      ${weak.length ? `<div class="d-sec"><h3>Across all your practice</h3><div class="pr-scores">${weak.map(([k, v]) => `<div><span>${QT[k]}</span><div class="lv-bar"><i style="width:${v * 20}%"></i></div><b>${v}</b></div>`).join("")}</div></div>` : ""}
+      <div class="d-sec"><h3>Questions</h3>${qs.map(x => { const s = lastScore(x.id);
+        return `<button class="pr-item ${x.id === q.id ? "on" : ""}" data-pq="${x.id}" ${x.id === q.id ? 'aria-current="true"' : ""}><span class="pr-s ${s === null ? "" : s >= 3.75 ? "good" : s >= 2.5 ? "warn" : "danger"}">${s === null ? "–" : s.toFixed(1)}</span><span>${esc(x.question)}</span></button>`; }).join("")}</div></div></div>`;
+  if (P.phase !== "idle") tick();
+}
+$("practice").addEventListener("input", e => { if (e.target.id === "prText") P.draft = e.target.value; });
+
 /* ================= modals ================= */
 function modal(html, onSubmit) {
   $("modalBox").innerHTML = html; $("modal").classList.add("on");
@@ -509,12 +631,17 @@ async function poll() {
   const running = Object.entries(S.tasks).filter(([, t]) => t.running);
   const label = { feed: "Updating jobs", gmail: "Reading Gmail", morning: "Searching" };
   $("taskPill").classList.toggle("show", running.length > 0);
-  $("taskPill").innerHTML = running.length ? `<span class="spin"></span>${running.map(([k, t]) => k.startsWith("tailor:") ? `Tailoring ${esc(appById(k.slice(7))?.company || "")}` : label[k]).join(" · ")}` : "";
+  $("taskPill").innerHTML = running.length ? `<span class="spin"></span>${running.map(([k, t]) => k.startsWith("tailor:") ? `Tailoring ${esc(appById(k.slice(7))?.company || "")}` : k.startsWith("practice:") ? "Interview practice" : label[k]).join(" · ")}` : "";
   for (const [k, t] of Object.entries(S.tasks)) {
     if (!(prev[k]?.running && !t.running)) continue;
     if (k === "feed") { await loadJobs(); toast(t.ok ? "Jobs updated" : `Job update failed: ${t.message}`); }
     else if (k === "gmail") { await loadGmail(); toast(t.ok ? `Gmail checked: ${t.message}` : `Gmail check failed: ${t.message}`); }
     else if (k === "morning") toast(t.ok ? "Search finished" : `Search failed: ${t.message}`);
+    else if (k.startsWith("practice:")) {
+      const id = k.slice(9);
+      if (P.id === id) await loadPractice();
+      else toast(t.ok ? `${appById(id)?.company || "Practice"}: ${t.message}` : `Interview practice failed: ${t.message}`, t.ok ? { label: "Open", fn: () => openPractice(id) } : null);
+    }
     else if (k.startsWith("tailor:")) {
       const id = k.slice(7), a = appById(id);
       await loadApps();
@@ -529,6 +656,7 @@ async function poll() {
     renderJobs(); renderApps(); renderDocs();
     if (S.tab === "home") renderHome();
     if (S.drawerId) { const ae = document.activeElement; if (!ae || !$("drawer").contains(ae) || ae.tagName === "BUTTON") renderDrawer(); }
+    if (P.id && P.phase === "idle" && !P.draft) renderPractice();
     if (S.studioId && (running.some(([k]) => k === `tailor:${S.studioId}`) || !S.studioData)) renderStudio();
   }
   if (running.some(([k]) => ["feed", "gmail", "morning"].includes(k)) && !LIVE.p.running) livePoll();
@@ -542,7 +670,7 @@ async function startTask(url) {
 
 /* ================= events ================= */
 document.addEventListener("click", async e => {
-  const el = e.target.closest("[data-tab],[data-go],[data-jf],[data-af],[data-group],[data-save],[data-tailorjob],[data-dismiss],[data-open],[data-studio],[data-tailor],[data-stage],[data-gm],[data-act],[data-view],[data-todo],[data-job]");
+  const el = e.target.closest("[data-tab],[data-go],[data-jf],[data-af],[data-group],[data-save],[data-tailorjob],[data-dismiss],[data-open],[data-studio],[data-tailor],[data-practice],[data-pq],[data-stage],[data-gm],[data-act],[data-view],[data-todo],[data-job]");
   if (!el) return;
   const d = el.dataset;
   try {
@@ -563,6 +691,8 @@ document.addEventListener("click", async e => {
     }
     if (d.open) { e.stopPropagation(); return openDrawer(d.open); }
     if (d.studio) return openStudio(d.studio);
+    if (d.practice) return await openPractice(d.practice);
+    if (d.pq) return pickQuestion(d.pq);
     if (d.job) { if (e.target.closest("a")) return; S.openJobs.has(d.job) ? S.openJobs.delete(d.job) : S.openJobs.add(d.job); return renderJobs(); }
     if (d.tailor) { await api(`/api/tailor/${d.tailor}`, {}); if (S.studioId !== d.tailor) openStudio(d.tailor); else { S.studioData = null; } return poll(); }
     if (d.stage) return patchApp(S.drawerId, { stage: d.stage, status: appById(S.drawerId).status });
@@ -581,6 +711,16 @@ document.addEventListener("click", async e => {
     if (act === "updateJobs") return startTask("/api/jobs/update");
     if (act === "closeDrawer") return closeDrawer();
     if (act === "closeStudio") return closeStudio();
+    if (act === "closePractice") return closePractice();
+    if (act === "moreQuestions") { await api(`/api/practice/${P.id}`, {}); await poll(); return await loadPractice(); }
+    if (act === "retryFeedback") { await api(`/api/practice/${P.id}/feedback`, {}); await poll(); return await loadPractice(); }
+    if (act === "startPrep") return startPrep();
+    if (act === "startAnswer") return startAnswer();
+    if (act === "mic") return toggleMic();
+    if (act === "sendAnswer") return await sendAnswer();
+    if (act === "nextQ") return pickQuestion(nextQuestion());
+    if (act === "redoQ") { P.redo = true; return renderPractice(); }
+    if (act === "cancelRedo") { stopAnswer(); Object.assign(P, { redo: false, phase: "idle", draft: "" }); return renderPractice(); }
     if (act === "closeModal") return closeModal();
     if (act === "saveStudio") return saveStudio();
     if (act === "deleteApp") { const a = appById(S.drawerId); return confirmModal(`Delete ${a.company}?`, "Delete", async () => { await api(`/api/applications/${a.id}/delete`, {}); closeDrawer(); await loadApps(); toast(`Deleted ${a.company}`); }); }
@@ -605,7 +745,7 @@ $("drawer").addEventListener("change", e => { const f = e.target.dataset.field; 
 $("drawer").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("input[data-field]")) e.target.blur(); });
 document.addEventListener("keydown", e => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
-  if (e.key === "Escape") { if ($("modal").classList.contains("on")) return closeModal(); if (S.studioId) return closeStudio(); if (S.drawerId) return closeDrawer(); if (typing) document.activeElement.blur(); }
+  if (e.key === "Escape") { if ($("modal").classList.contains("on")) return closeModal(); if (S.studioId) return closeStudio(); if (P.id) return closePractice(); if (S.drawerId) return closeDrawer(); if (typing) document.activeElement.blur(); }
   if (typing || e.metaKey || e.ctrlKey) return;
   if (e.key === "/") { e.preventDefault(); (S.tab === "apps" ? $("aq") : (showTab("jobs"), $("jq"))).focus(); }
   if (e.key === "Enter" && document.activeElement?.dataset.open) openDrawer(document.activeElement.dataset.open);

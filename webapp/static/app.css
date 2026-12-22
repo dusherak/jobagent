@@ -248,6 +248,34 @@ details > summary::-webkit-details-marker { display: none; }
 .wait { display: grid; place-items: center; text-align: center; gap: 12px; padding: 64px 24px; color: var(--text-2); }
 .wait .spin { width: 22px; height: 22px; border-width: 2.5px; color: var(--accent); }
 
+/* ---------- interview practice ---------- */
+@media (max-width: 860px) { #practice .st-body { display: block; overflow-y: auto; } }
+#practice .st-head .main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-main { overflow-y: auto; padding: 32px clamp(16px, 5vw, 64px) 64px; }
+.pr-main > * { max-width: 720px; margin-left: auto; margin-right: auto; }
+.pr-q { margin-bottom: 22px; }
+.pr-q h1 { font-size: 22px; line-height: 1.35; margin: 10px 0 8px; }
+.pr-q .tag { margin-right: 8px; }
+.pr-bar, .pr-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.pr-acts { margin-top: 18px; }
+.pr-bar .grow { flex: 1; }
+#prText { display: block; font-size: 15px; line-height: 1.6; resize: vertical; }
+#prClock { font-variant-numeric: tabular-nums; }
+.pr-prep { display: grid; justify-items: center; gap: 10px; padding: 48px 0; }
+.pr-prep b { font-size: 56px; line-height: 1.1; letter-spacing: -.03em; }
+.pr-fb h3 { font-size: 13px; margin: 18px 0 4px; display: flex; align-items: center; gap: 4px; }
+.pr-fb ul { margin: 0; padding-left: 18px; }
+.pr-fb li { margin: 4px 0; }
+.pr-strong { border-left: 2px solid var(--accent); padding-left: 12px; margin: 6px 0; }
+.pr-scores { display: grid; gap: 8px; margin: 14px 0 8px; font-size: 13px; }
+.pr-scores > div { display: grid; grid-template-columns: 160px 1fr 26px; align-items: center; gap: 10px; }
+.pr-scores .lv-bar { width: 100%; }
+.pr-avg { margin: 0; } .pr-avg b { font-size: 26px; letter-spacing: -.02em; }
+.pr-item { display: flex; gap: 10px; width: 100%; text-align: left; border: 0; background: none; padding: 8px; border-radius: var(--r-sm); cursor: pointer; font-size: 13px; color: var(--text-2); }
+.pr-item:hover, .pr-item.on { background: var(--hover); color: var(--text); }
+.pr-s { flex: none; width: 34px; height: 20px; border-radius: 5px; display: grid; place-items: center; background: var(--chip); font-size: 11.5px; font-weight: 600; }
+.pr-s.good { background: var(--good-soft); color: var(--good); } .pr-s.warn { background: var(--warn-soft); color: var(--warn); } .pr-s.danger { background: var(--danger-soft); color: var(--danger); }
+
 /* ---------- modal + toast ---------- */
 .modal { position: fixed; inset: 0; z-index: 60; display: none; place-items: center; background: rgba(12,10,9,.35); padding: 16px; }
 .modal.on { display: grid; }

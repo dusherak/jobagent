@@ -20,6 +20,7 @@ for p in ("", "webapp", "jobfeed"):
     sys.path.insert(0, str(ROOT / p))
 import details  # noqa: E402
 import gmail  # noqa: E402
+import practice  # noqa: E402
 import server  # noqa: E402
 import tailor  # noqa: E402
 import userdata as U  # noqa: E402
@@ -142,6 +143,45 @@ class ServerTests(unittest.TestCase):
     def test_single_searches_wait_for_the_full_run(self):
         with mock.patch.dict(server.TASKS, {"morning": {"running": True}}):
             self.assertFalse(server.run_task("feed", lambda log: ""))
+
+
+class PracticeTests(unittest.TestCase):
+    APP = {"id": "p1", "company": "Acme", "role": "Analyst", "link": ""}
+    ASKED = [{"type": "competency", "question": "Tell me about a deadline.", "covers": ["a"], "seconds": 999}, {"type": "odd", "question": "Why us?"}]
+    REPLY = {"scores": {"answer": 9, "evidence": 2, "structure": 3, "fit": 0}, "verdict": "ok", "good": [], "fix": ["x"], "stronger": "I saved 40% on 12 deals.", "follow_up": "?"}
+    ANSWER = "Um, I built a model for 12 peers and it saved 30% of the time, you know."
+
+    def setUp(self):
+        practice.save("p1", {"questions": [], "attempts": []})
+        with mock.patch.object(U, "ask", return_value=self.ASKED):
+            practice.questions(self.APP)
+
+    def test_questions_are_cleaned_and_added_to(self):
+        with mock.patch.object(U, "ask", return_value=self.ASKED) as ask:
+            practice.questions(self.APP)
+        self.assertIn("Tell me about a deadline.", ask.call_args[0][0])        # told not to repeat
+        qs = practice.load("p1")["questions"]
+        self.assertEqual([q["id"] for q in qs], ["q1", "q2", "q3", "q4"])
+        self.assertEqual((qs[0]["seconds"], qs[1]["type"]), (180, "competency"))
+
+    def test_feedback_flags_numbers_that_are_not_in_the_cv(self):
+        practice.add_attempt("p1", "q1", self.ANSWER, 30, True)
+        with mock.patch.object(U, "ask", return_value=self.REPLY):
+            practice.feedback(self.APP)
+        a = practice.load("p1")["attempts"][0]
+        self.assertEqual(a["feedback"]["scores"], {"answer": 5, "evidence": 2, "structure": 3, "fit": 1})
+        self.assertEqual((a["feedback"]["check_mine"], a["feedback"]["check_stronger"]), (["30"], ["40"]))     # 12 is in the template CV
+        self.assertEqual((a["fillers"], a["wpm"]), (2, 34))
+        self.assertEqual(practice.weak_spots(), {"competency": 2.8})
+
+    def test_a_failed_call_keeps_the_answer(self):
+        practice.add_attempt("p1", "q1", self.ANSWER, 0, False)
+        with mock.patch.object(U, "ask", side_effect=RuntimeError("busy")), self.assertRaises(RuntimeError):
+            practice.feedback(self.APP)
+        self.assertEqual(practice.load("p1")["attempts"][0]["answer"], self.ANSWER)
+        with mock.patch.object(U, "ask", return_value=self.REPLY):
+            practice.feedback(self.APP)                                         # "Get feedback" scores it later
+        self.assertIn("feedback", practice.load("p1")["attempts"][0])
 
 
 class ThreadPool:
