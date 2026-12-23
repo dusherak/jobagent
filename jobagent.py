@@ -5,6 +5,7 @@
     python3 jobagent.py run        full run: find jobs, AI screening, read-only Gmail check
     python3 jobagent.py feed       just the job feed (add --all for every open match)
     python3 jobagent.py serve      local website at http://127.0.0.1:8000
+    python3 jobagent.py export     one file with all your data, for the hosted version (see hosted/README.md)
     python3 jobagent.py where      show where your data lives
 
 Set JOBAGENT_HOME to keep your data somewhere other than ~/.jobagent.
@@ -26,6 +27,9 @@ def main():
         return 0
     if cmd == "where":
         print(U.HOME)
+        return 0
+    if cmd == "export":
+        print(U.export(Path(rest[0]) if rest else Path.home() / "jobagent-export.json"))
         return 0
     scripts = {"run": "morning.py", "feed": "jobfeed/feed.py", "serve": "webapp/server.py"}
     if cmd not in scripts:

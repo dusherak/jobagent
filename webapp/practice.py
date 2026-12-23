@@ -115,7 +115,7 @@ def weak_spots():
 def questions(app, log=lambda m: None):
     log("Reading the posting…")
     saved = U.PACKS / app["id"] / "posting.txt"
-    posting = (saved.read_text() if saved.exists() else "") or tailor.fetch_posting(app.get("link", ""))
+    posting = app.get("posting") or (saved.read_text() if saved.exists() else "") or tailor.fetch_posting(app.get("link", ""))
     data = load(app["id"])
     log("Writing your questions…")
     weak = weak_spots()

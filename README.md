@@ -38,6 +38,9 @@ uv venv jobfeed/.venv --python 3.12
 uv pip install --python jobfeed/.venv/bin/python -r requirements.txt
 ```
 
+### On your phone
+[`hosted/`](hosted/README.md) turns the website into a private page on claude.ai. `python3 jobagent.py export` moves your data over.
+
 ## Where things live
 | | |
 |---|---|

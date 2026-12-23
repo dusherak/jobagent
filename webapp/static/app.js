@@ -5,12 +5,12 @@
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const link = u => /^https?:\/\//i.test(u || "") ? esc(u) : "#";   // job links come from outside: never javascript:
-const api = async (url, body) => {
+const api = window.HOSTED?.api || (async (url, body) => {   // HOSTED: the claude.ai version, see hosted/
   const r = await fetch(url, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error || `Request failed (${r.status})`);
   return d;
-};
+});
 const today0 = () => new Date(new Date().toDateString());
 const days = iso => iso ? Math.round((today0() - new Date(iso.slice(0, 10))) / 864e5) : null;
 const ago = iso => { const d = days(iso); return d === null ? "" : d <= 0 ? "today" : d === 1 ? "yesterday" : d < 30 ? `${d}d ago` : `${Math.round(d / 30)}mo ago`; };
@@ -57,6 +57,8 @@ const lastAt = a => (a.history?.length ? a.history[a.history.length - 1].at : a.
 async function loadJobs() { S.jobs = await api("/api/jobs"); renderJobs(); renderHome(); }
 async function loadApps() { const d = await api("/api/applications"); S.apps = d.applications; S.generalFiles = d.general_files || []; renderApps(); renderHome(); renderDocs(); if (S.drawerId) renderDrawer(); }
 async function loadGmail() { S.gmail = await api("/api/gmail"); renderReview(); renderHome(); badge(); }
+const loadAll = () => Promise.all([loadJobs(), loadApps()]).then(loadGmail);
+if (window.HOSTED) HOSTED.reload = loadAll;
 function badge() {
   const n = updates().length + (S.gmail.new?.length || 0);
   $("appsBadge").hidden = !n; $("appsBadge").textContent = n;
@@ -73,6 +75,7 @@ function showTab(t) {
   if (t === "live") livePoll();
 }
 function applyTheme() {
+  if (window.HOSTED) return;                       // claude.ai sets it
   const t = store.get("themeChoice", "auto");
   if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
   try { t === "auto" ? localStorage.removeItem("theme") : localStorage.setItem("theme", t); } catch {}
@@ -314,6 +317,7 @@ function renderDrawer() {
           <label>Applied<input type="date" data-field="applied" value="${esc(a.applied || "")}"></label>
           <label>Deadline<input type="date" data-field="deadline" value="${esc(a.deadline || "")}"></label>
           <label class="full">Posting link<input type="url" data-field="link" value="${esc(a.link || "")}" placeholder="https://…"></label>
+          <label class="full">Posting text<textarea class="inp" data-field="posting" rows="2" placeholder="Paste the job description if the link needs a login or can't be read">${esc(a.posting || "")}</textarea></label>
         </div></div>
       ${(() => { const j = a.link && S.jobs.jobs.find(x => x.url === a.link); return j && (j.summary || (j.flags || []).length) ? `<div class="d-sec"><h3>About this role</h3>${jobDetails({ ...j, app_id: a.id })}</div>` : ""; })()}
       <div class="d-sec"><h3>Documents <span>${a.tailored ? `<button class="btn ghost sm" data-studio="${a.id}">${icon("spark")}Open studio</button>` : ""}</span></h3>
@@ -323,7 +327,7 @@ function renderDrawer() {
         <label class="drop" id="drop">Drop a PDF or Word file here, or click to attach<input type="file" accept=".pdf,.doc,.docx" hidden id="fileIn"></label>
         <div style="margin-top:10px">${t.running ? `<button class="btn" disabled><span class="spin"></span>${esc(t.progress || "Tailoring…")}</button>` :
           `<button class="btn accent" data-tailor="${a.id}">${icon("spark")}${a.tailored ? "Regenerate tailored CV & letter" : "Tailor CV & cover letter"}</button>`}
-          ${!a.link ? `<p class="muted small" style="margin:6px 0 0">Tip: add the posting link first so the documents match the job description.</p>` : ""}
+          ${!a.link && !a.posting ? `<p class="muted small" style="margin:6px 0 0">Tip: add the posting link or text first so the documents match the job description.</p>` : ""}
           ${t.ok === false ? `<p class="due small" style="margin:6px 0 0">Last attempt failed: ${esc(t.message)}</p>` : ""}</div></div>
       <div class="d-sec"><h3>Interview practice</h3><button class="btn" data-practice="${a.id}">${icon("mic")}Practise for this role</button></div>
       <div class="d-sec"><h3>Notes</h3><textarea class="inp" data-field="notes" rows="3" placeholder="Contacts, referral, interview prep…">${esc(a.notes || "")}</textarea></div>
@@ -370,7 +374,7 @@ function renderDocs() {
           <button class="btn sm">${icon("spark")}Open</button></div></div>`; }).join("")}</div>` :
     `<div class="card"><div class="empty"><b>No tailored documents yet</b>Press <b>Tailor</b> on any job, or <b>Tailor CV &amp; cover letter</b> inside an application.<br>
       You get a one-page CV that keeps your format, a ~350-word letter, an honest fit assessment, ATS keyword check and sources for every company fact.</div></div>`}
-    <p class="muted small" style="margin-top:14px">Master CV: <code>cv/master.json</code> in your user folder · Voice: your past letters (<code>cv/own_letters.md</code>).
+    <p class="muted small" style="margin-top:14px">${window.HOSTED ? "Your master CV and past letters are under Profile." : "Master CV: <code>cv/master.json</code> in your user folder · Voice: your past letters (<code>cv/own_letters.md</code>)."}
       ${(S.generalFiles || []).map(f => `<a href="/files/${encodeURIComponent(f.name)}" target="_blank" rel="noopener">Open master CV PDF</a>`).join("")}</p>`;
 }
 
@@ -393,7 +397,7 @@ function renderStudio() {
       <button class="btn sm" data-tailor="${a.id}" title="Write fresh versions">${icon("refresh")}Regenerate</button>
       <button class="btn primary sm" data-act="saveStudio">${icon("check")}Save &amp; rebuild PDFs</button>` : ""}</div>`;
   if (t.running || !D) {
-    $("studio").innerHTML = head + `<div class="wait">${t.running ? `<span class="spin"></span><div><b>${esc(t.progress || "Working…")}</b><br><span class="muted small">Reading the posting, researching ${esc(a.company)}, then writing. Usually 1–3 minutes. You can close this; it keeps going.</span></div>` :
+    $("studio").innerHTML = head + `<div class="wait">${t.running ? `<span class="spin"></span><div><b>${esc(t.progress || "Working…")}</b><br><span class="muted small">Reading the posting, researching ${esc(a.company)}, then writing. Usually 1–3 minutes. ${window.HOSTED ? "Keep this page open until it finishes." : "You can close this; it keeps going."}</span></div>` :
       t.ok === false ? `<div><b>That didn't work</b><br><span class="muted">${esc(t.message)}</span></div><button class="btn accent" data-tailor="${a.id}">${icon("spark")}Try again</button>` :
       `<div><b>No tailored documents yet</b></div><button class="btn accent" data-tailor="${a.id}">${icon("spark")}Tailor CV & cover letter</button>`}</div>`;
     return;
@@ -402,7 +406,7 @@ function renderStudio() {
   const clWords = (CL.paragraphs || []).reduce((n, p) => n + words(p), 0);
   $("studio").innerHTML = head + `<div class="st-body">
     <div class="st-prev"><div class="seg"><button class="${S.studioView === "cv" ? "on" : ""}" data-view="cv">CV</button><button class="${S.studioView === "cl" ? "on" : ""}" data-view="cl">Cover letter</button></div>
-      <iframe id="prev" src="/api/tailor/${a.id}/${S.studioView}.html?t=${stamp}" title="Preview"></iframe></div>
+      <iframe id="prev" ${window.HOSTED ? `srcdoc="${esc(HOSTED.preview(S.studioView, D))}"` : `src="/api/tailor/${a.id}/${S.studioView}.html?t=${stamp}"`} title="Preview"></iframe></div>
     <div class="st-side">
       ${M.warnings?.length ? `<div class="d-sec"><h3>Check these</h3><div class="warnbox"><ul>${M.warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul></div></div>` : ""}
       ${M.render?.overflow ? `<div class="d-sec"><div class="warnbox">The CV is still slightly over one page at 90% size. Trim a bullet below.</div></div>` : ""}
@@ -559,7 +563,7 @@ function modal(html, onSubmit) {
   f?.querySelector("input")?.focus();
   f?.addEventListener("submit", async e => { e.preventDefault(); try { await onSubmit(Object.fromEntries(new FormData(f))); closeModal(); } catch (err) { toast(err.message); } });
 }
-function closeModal() { $("modal").classList.remove("on"); }
+function closeModal() { $("modal").classList.remove("on"); $("modalBox").innerHTML = ""; }
 function addAppModal() {
   modal(`<form><h2>Add application</h2><p class="sub small">Log something you applied to outside the Jobs tab.</p>
     <div class="fields"><label class="full">Company<input type="text" name="company" required></label><label class="full">Role<input type="text" name="role"></label>
@@ -570,11 +574,12 @@ function addAppModal() {
     async v => { const a = await api("/api/applications/new", v); await loadApps(); toast(`Added ${a.company}`, { label: "Open", fn: () => openDrawer(a.id) }); });
 }
 function tailorModal() {
-  modal(`<form><h2>Tailor for a role</h2><p class="sub small">Paste the posting link. Claude reads it, researches the firm and writes a one-page CV and cover letter from your real experience.</p>
+  modal(`<form><h2>Tailor for a role</h2><p class="sub small">Paste the posting link or its text. Claude reads it, researches the firm and writes a one-page CV and cover letter from your real experience.</p>
     <div class="fields"><label class="full">Company<input type="text" name="company" required></label><label class="full">Role<input type="text" name="role" required></label>
-      <label class="full">Posting link<input type="url" name="link" placeholder="https://…" required></label></div>
+      <label class="full">Posting link<input type="url" name="link" placeholder="https://…"></label>
+      <label class="full">Posting text<textarea class="inp" name="posting" rows="5" placeholder="Best results: paste the whole job description"></textarea></label></div>
     <div class="acts"><button type="button" class="btn ghost" data-act="closeModal">Cancel</button><button class="btn accent">${icon("spark")}Tailor</button></div></form>`,
-    async v => { const a = await api("/api/applications/new", { ...v, stage: "Saved", status: "Tailoring documents" }); await api(`/api/tailor/${a.id}`, {}); await loadApps(); poll(); openStudio(a.id); });
+    async v => { if (!v.link && !v.posting.trim()) throw new Error("Add the posting link or its text"); const a = await api("/api/applications/new", { ...v, stage: "Saved", status: "Tailoring documents" }); await api(`/api/tailor/${a.id}`, {}); await loadApps(); poll(); openStudio(a.id); });
 }
 function confirmModal(text, okLabel, fn) {
   modal(`<form><h2>${esc(text)}</h2><p class="sub small">This can't be undone.</p><div class="acts"><button type="button" class="btn ghost" data-act="closeModal">Cancel</button>
@@ -629,7 +634,7 @@ async function poll() {
   const prev = S.tasks;
   try { S.tasks = await api("/api/tasks"); } catch { pollTimer = setTimeout(poll, 8000); return; }
   const running = Object.entries(S.tasks).filter(([, t]) => t.running);
-  const label = { feed: "Updating jobs", gmail: "Reading Gmail", morning: "Searching" };
+  const label = { feed: "Updating jobs", gmail: "Reading Gmail", morning: "Searching", cv: "Reading your CV" };
   $("taskPill").classList.toggle("show", running.length > 0);
   $("taskPill").innerHTML = running.length ? `<span class="spin"></span>${running.map(([k, t]) => k.startsWith("tailor:") ? `Tailoring ${esc(appById(k.slice(7))?.company || "")}` : k.startsWith("practice:") ? "Interview practice" : label[k]).join(" · ")}` : "";
   for (const [k, t] of Object.entries(S.tasks)) {
@@ -759,4 +764,4 @@ applyTheme();
 showTab(location.hash.slice(1) || "home");
 $("jsort").value = S.jsort;
 api("/api/settings").then(me => { S.me = me; }).catch(() => {})
-  .then(() => Promise.all([loadJobs(), loadApps()])).then(loadGmail).then(poll).then(livePoll).catch(err => toast(err.message));
+  .then(loadAll).then(poll).then(livePoll).catch(err => toast(err.message));

@@ -35,7 +35,7 @@ GMAIL_OUT = DATA_DIR / "gmail_suggestions.json"
 FILES = U.FILES
 PACKS = U.PACKS
 STAGES = ["Saved", "Applied", "Assessment", "Interview", "Offer", "Rejected"]
-EDITABLE = {"stage", "status", "notes", "link", "role", "company", "applied", "deadline"}
+EDITABLE = {"stage", "status", "notes", "link", "role", "company", "applied", "deadline", "posting"}
 LOCK = threading.RLock()
 
 
@@ -158,7 +158,7 @@ def finish_pack(app_id, names):
 def new_app(company, role="", link="", stage="Saved", status="", **extra):
     return {"id": "n" + hashlib.sha1(f"{company}{role}{time.time()}".encode()).hexdigest()[:10], "company": company.strip(),
             "role": role, "applied": extra.get("applied", ""), "deadline": extra.get("deadline", ""), "stage": stage if stage in STAGES else "Saved",
-            "status": status, "referral": False, "link": link, "files": [], "notes": "",
+            "status": status, "referral": False, "link": link, "posting": extra.get("posting", ""), "files": [], "notes": "",
             "history": [{"at": now(), "stage": stage, "status": status or "Created"}]}
 
 
@@ -307,7 +307,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not b.get("company", "").strip():
                     return self._send(400, {"error": "Company is required"})
                 d = load_apps()
-                app = new_app(**{k: b.get(k, "") for k in ("company", "role", "link", "stage", "status", "applied", "deadline")})
+                app = new_app(**{k: b.get(k, "") for k in ("company", "role", "link", "stage", "status", "applied", "deadline", "posting")})
                 d["applications"].append(app)
                 write_json(APPS, d)
                 return self._send(200, app)

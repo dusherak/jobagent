@@ -164,7 +164,7 @@ def tailor(app, job_url, log=lambda m: None):
     pack = PACKS / app["id"]
     pack.mkdir(parents=True, exist_ok=True)
     log("Reading the job posting…")
-    posting = fetch_posting(job_url)
+    posting = (app.get("posting") or "")[:14000] or fetch_posting(job_url)
     log("Researching the company…")
     found = U.ask(RESEARCH.format(company=app["company"], role=app.get("role", ""), url=job_url or "(none)", posting=posting or "(not retrieved)"),
                   "tailor", timeout=600, tools="WebFetch,WebSearch", turns=30)

@@ -382,3 +382,9 @@ details > summary::-webkit-details-marker { display: none; }
 @media (prefers-reduced-motion: reduce) { .live-dot, .live-on, .lv-ev.in { animation: none; } }
 .lv-cols .count { color: var(--muted); font-weight: 500; }
 .lv-ev .av { width: 26px; height: 26px; font-size: 10px; flex: none; }
+.modal .box { max-height: 100%; overflow-y: auto; }
+.kw .tag { height: auto; min-height: 19px; flex: 0 1 auto; white-space: normal; }
+@media (max-width: 860px) { .st-head { flex-wrap: wrap; height: auto; padding: 8px 12px; gap: 8px; } .st-head .main { flex: 1 1 60%; } }
+.fields input, .fields select, .fields textarea { color: var(--text); }
+.files, .file { min-width: 0; max-width: 100%; } .file span:nth-of-type(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 560px) { .item .title { white-space: normal; } .item .l3 { gap: 2px 10px; } }

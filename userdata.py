@@ -118,6 +118,24 @@ def profile():
     return PROFILE.read_text() if PROFILE.exists() else ""
 
 
+def export(out):
+    """Everything the hosted version needs in one JSON file (personal data: keep it private)."""
+    apps = (read_json(DATA / "applications.json", {}) or {}).get("applications", [])
+    s = {k: v for k, v in settings().items() if k in ("name", "file_prefix", "city") and v}
+    packs = [{"id": p.name, "cv": read_json(p / "cv.json"), "cl": read_json(p / "cl.json", {}), "meta": read_json(p / "meta.json", {}),
+              "posting": (p / "posting.txt").read_text() if (p / "posting.txt").exists() else ""} for p in PACKS.glob("*") if (p / "cv.json").exists()]
+    # a file you never filled in still holds the example person: leave it out
+    mine = lambda f, src: f.read_text() if f.exists() and f.read_text() != (TEMPLATES / src).read_text() else ""
+    write_json(out, {"format": "jobagent-export",
+                     "setup": {**s, "profile": mine(PROFILE, "profile.md"), "master": json.loads(mine(CV_DIR / "master.json", "cv/master.json") or "null"),
+                               "letters": mine(CV_DIR / "own_letters.md", "cv/own_letters.md")},
+                     "apps": apps, "packs": packs, "jobs": read_json(DATA / "jobs.json", {}),
+                     "practice": [{"id": p.stem, **(read_json(p) or {})} for p in (HOME / "applications" / "practice").glob("*.json")],
+                     "dismissed": (read_json(DATA / "job_state.json", {}) or {}).get("dismissed", [])})
+    os.chmod(out, 0o600)
+    return out
+
+
 def init(verbose=True):
     """Create the user folder and copy templates + default config into it. Never overwrites."""
     for d in (CONFIG, DATA, STATE, DIGESTS, CV_DIR, FILES, PACKS):

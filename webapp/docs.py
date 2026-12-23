@@ -49,7 +49,7 @@ def cv_html(cv, scale=1.0, for_screen=False):
     if cv.get("skills"):
         parts.append('<h2>Skills &amp; Interests</h2><div class="skills">' +
                      "".join(f'<p><b>{e(s["label"])}:</b> {e(s["text"])}</p>' for s in cv["skills"]) + "</div>")
-    screen = "body{background:#e7e5e4;padding:16px} .page{margin:0 auto;box-shadow:0 1px 8px rgba(0,0,0,.15)}" if for_screen else ""
+    screen = "body{background:#e7e5e4;padding:16px} .page{background:#fff;margin:0 auto;box-shadow:0 1px 8px rgba(0,0,0,.15)}" if for_screen else ""
     return (f'<!doctype html><html><head><meta charset="utf-8">{FONTS}<style>{CV_CSS}{screen}</style></head>'
             f'<body><div class="page" style="--s:{scale}">{"".join(parts)}</div>{FIT if for_screen else ""}</body></html>')
 
@@ -74,7 +74,7 @@ def cl_html(cv, cl, for_screen=False):
     if SIGNATURE.exists():
         sig = f'<img class="sig" src="data:image/png;base64,{base64.b64encode(SIGNATURE.read_bytes()).decode()}" alt="">'
     paras = "".join(f"<p>{e(p)}</p>" for p in cl.get("paragraphs", []) if p.strip())
-    screen = "body{background:#e7e5e4;padding:16px} .page{margin:0 auto;box-shadow:0 1px 8px rgba(0,0,0,.15)}" if for_screen else ""
+    screen = "body{background:#e7e5e4;padding:16px} .page{background:#fff;margin:0 auto;box-shadow:0 1px 8px rgba(0,0,0,.15)}" if for_screen else ""
     return (f'<!doctype html><html><head><meta charset="utf-8">{FONTS}<style>{CL_CSS}{screen}</style></head><body><div class="page">'
             f'<div class="from">{e(cv["name"])}<br>{"<br>".join(e(a) for a in cv.get("address", []))}<br>{e(today)}</div>'
             f'<div class="to">{to_lines}</div><p class="salutation">{e(cl.get("salutation") or "Dear Sir or Madam,")}</p>{paras}'
