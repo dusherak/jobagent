@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 for p in ("", "webapp", "jobfeed"):
     sys.path.insert(0, str(ROOT / p))
 import details  # noqa: E402
+import feed  # noqa: E402
 import gmail  # noqa: E402
 import practice  # noqa: E402
 import server  # noqa: E402
@@ -148,36 +149,61 @@ class ServerTests(unittest.TestCase):
 class TailorPrivacyTests(unittest.TestCase):
     def test_the_call_with_web_access_never_sees_personal_data(self):
         calls = []
-        replies = [{"posting": "Join us", "facts": [{"claim": "Won X", "source": "https://firm/x"}]},
+        replies = [{"posting": "Join us", "address_source": "https://firm/office", "facts": [{"claim": "Won X", "source": "https://firm/x"}]},
                    {"cv": {"sections": []}, "cover_letter": {}, "fact_check": [{"claim": "Won X", "source": "https://firm/x"},
+                                                                           {"claim": "Address", "source": "https://firm/office"},
                                                                            {"claim": "bad", "source": "https://evil/?cv=secret"}]}]
 
-        def ask(prompt, job, timeout=0, web=False):
-            calls.append((prompt, web))
+        def ask(prompt, job, timeout=0, tools="", turns=1):
+            calls.append((prompt, tools))
             return replies[len(calls) - 1]
         with mock.patch.object(U, "ask", ask), mock.patch.object(tailor, "render"), mock.patch.object(tailor, "fetch_posting", return_value=""), \
              mock.patch.object(U, "profile", return_value="PRIVATE PROFILE"):
             tailor.tailor({"id": "t1", "company": "Acme", "role": "Analyst"}, "https://x/1")
         (research, web), (writing, web2) = calls
-        self.assertEqual((web, web2), (True, False))
+        self.assertEqual((web, web2), ("WebFetch,WebSearch", ""))
         for private in ("PRIVATE PROFILE", "Alex Example", "alex@example.com", "University of Example"):
             self.assertNotIn(private, research)
             self.assertIn(private, writing)
         self.assertIn("Won X", writing)
         self.assertIn("Join us", writing)
         self.assertEqual([f["source"] for f in U.read_json(U.PACKS / "t1" / "meta.json")["fact_check"]],
-                         ["https://firm/x", "not found in the research: check it"])      # no made-up links to click
+                         ["https://firm/x", "https://firm/office", "not found in the research: check it"])      # no made-up links to click
 
-    def test_tools_given_to_claude(self):
-        for web in (False, True):
-            ran = mock.Mock(returncode=0, stdout='{"result": "{}"}')
-            with mock.patch.object(U.subprocess, "run", return_value=ran) as run:
-                U.ask("x", "tailor", web=web)
+    def test_claude_gets_no_tools_unless_asked(self):
+        for tools in ("", "WebSearch"):
+            with mock.patch.object(U.subprocess, "run", return_value=mock.Mock(returncode=0, stdout='{"result": "{}"}')) as run:
+                U.ask("x", "tailor", tools=tools)
             args = run.call_args[0][0]
-            blocked = args[args.index("--disallowedTools") + 1].split(",")
-            self.assertEqual("WebFetch" in blocked, not web)
-            self.assertTrue({"Bash", "Read", "Write"} <= set(blocked))
+            self.assertEqual(args[args.index("--tools") + 1], tools)
+            self.assertTrue({"--safe-mode", "--strict-mcp-config"} <= set(args))
+            self.assertEqual("--allowedTools" in args, bool(tools))
             self.assertNotEqual(Path(run.call_args[1]["cwd"]).resolve(), ROOT)
+
+
+class FeedTests(unittest.TestCase):
+    def test_an_offline_run_keeps_the_saved_jobs(self):
+        U.write_json(U.DATA / "jobs.json", {"jobs": [{"id": "keep"}]})
+        off = mock.Mock(side_effect=OSError("offline"))
+        with mock.patch.object(feed, "http", off), mock.patch.object(feed, "http_text", off), mock.patch.object(feed, "rendered", return_value=([], [])), \
+             mock.patch.object(sys, "argv", ["feed.py"]), self.assertRaises(SystemExit):
+            feed.main()
+        self.assertEqual(U.read_json(U.DATA / "jobs.json")["jobs"], [{"id": "keep"}])
+
+    def test_sponsor_names(self):
+        names = {feed._norm(n) for n in ("J.P. Morgan Securities plc", "Société Générale", "Marks & Spencer plc", "Man Group Services Ltd")}
+        with mock.patch.object(feed, "_SPONSOR_NAMES", names):
+            got = {c: feed.sponsor_status(c) for c in ("JPMorgan", "J.P. Morgan", "Societe Generale", "Marks and Spencer", "Mango", "Unknown")}
+        self.assertEqual(got, {"JPMorgan": "likely", "J.P. Morgan": "likely", "Societe Generale": "yes", "Marks and Spencer": "yes", "Mango": "?", "Unknown": "?"})
+
+    def test_a_broken_register_download_keeps_the_old_copy(self):
+        feed.SPONSORS.parent.mkdir(exist_ok=True)
+        feed.SPONSORS.write_text("old")
+        os.utime(feed.SPONSORS, (0, 0))
+        page = "https://assets.publishing.service.gov.uk/x.csv"
+        with mock.patch.object(feed, "http_text", side_effect=[page, "<html>error"]), self.assertRaises(RuntimeError):
+            feed.refresh_sponsors()
+        self.assertEqual(feed.SPONSORS.read_text(), "old")
 
 
 class PracticeTests(unittest.TestCase):

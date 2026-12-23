@@ -64,7 +64,7 @@ Only report facts you actually found, each with its source URL. If you can't ver
 
 Reply with ONLY one JSON object:
 {{"posting": "the posting's text if it was empty above and you could read it, else an empty string",
-  "address_lines": ["the firm's office address for this role, if found"],
+  "address_lines": ["the firm's office address for this role, if found"], "address_source": "URL",
   "facts": [{{"claim": "...", "source": "URL"}}]}}
 """
 
@@ -167,13 +167,13 @@ def tailor(app, job_url, log=lambda m: None):
     posting = fetch_posting(job_url)
     log("Researching the company…")
     found = U.ask(RESEARCH.format(company=app["company"], role=app.get("role", ""), url=job_url or "(none)", posting=posting or "(not retrieved)"),
-                  "tailor", timeout=600, web=True)
+                  "tailor", timeout=600, tools="WebFetch,WebSearch", turns=30)
     posting = posting or str(found.get("posting") or "")[:14000]
-    research = {"address_lines": found.get("address_lines") or [], "facts": found.get("facts") or []}
+    research = {"address_lines": found.get("address_lines") or [], "address_source": found.get("address_source") or "", "facts": found.get("facts") or []}
     (pack / "posting.txt").write_text(posting)
     log("Writing your CV and cover letter (1–3 min)…")
     out = U.ask(build_prompt(app["company"], app.get("role", ""), job_url, posting, research), "tailor", timeout=900)
-    sources = {f.get("source") for f in research["facts"]} | {"posting"}
+    sources = {f.get("source") for f in research["facts"]} | {research["address_source"], "posting"} - {""}
     facts = [{**f, "source": f.get("source") if f.get("source") in sources else "not found in the research: check it"} for f in out.get("fact_check", [])]
     master = json.loads(read(CV_DIR / "master.json"))
     cv = {k: v for k, v in out["cv"].items() if k not in ("reserve", "_note")}

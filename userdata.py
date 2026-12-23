@@ -95,17 +95,15 @@ def model(job, fallback="sonnet"):
     return (read_json(config("models.json"), {}) or {}).get(job, fallback)
 
 
-def ask(prompt, job, timeout=420, web=False):
-    """Ask Claude for JSON. `job` picks the model. Tools are blocked because prompts contain untrusted postings.
+def ask(prompt, job, timeout=420, tools="", turns=1):
+    """Ask Claude for JSON. `job` picks the model.
 
-    web=True allows web research only: never put personal data in that prompt, a posting could try to send it away."""
+    Prompts contain untrusted postings, so Claude gets only `tools` (none by default): no connectors, plugins, hooks or files.
+    With web tools, never put personal data in the prompt: a posting could try to send it away."""
     claude = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
-    blocked = ("Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,Agent,Task,mcp__claude_ai_Gmail,mcp__claude_ai_Google_Drive,"
-               "mcp__claude_ai_Google_Calendar,mcp__claude_ai_Claude_Docs")
-    tools = (["--max-turns", "30", "--allowedTools", "WebFetch,WebSearch", "--disallowedTools", blocked] if web else
-             ["--max-turns", "1", "--disallowedTools", blocked + ",WebFetch,WebSearch"])
     with tempfile.TemporaryDirectory() as empty:      # nothing of yours in the working folder
-        r = subprocess.run([claude, "-p", prompt, "--model", model(job), "--output-format", "json", *tools],
+        r = subprocess.run([claude, "-p", prompt, "--model", model(job), "--output-format", "json", "--max-turns", str(turns),
+                            "--safe-mode", "--strict-mcp-config", "--tools", tools, *(["--allowedTools", tools] if tools else [])],
                            cwd=empty, capture_output=True, text=True, timeout=timeout)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip()[-200:])

@@ -143,23 +143,9 @@ Companies:
 {names}"""
 
 
-def model():
-    return U.model("discovery", "haiku")
-
-
 def find_urls(names):
     """One claude -p call with only WebSearch allowed. Returns {name: url}."""
-    import shutil
-    import subprocess
-    claude = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
-    blocked = "Bash,Edit,Write,NotebookEdit,Agent,Task,mcp__claude_ai_Gmail,mcp__claude_ai_Google_Drive,mcp__claude_ai_Google_Calendar,mcp__claude_ai_Claude_Docs"
-    r = subprocess.run([claude, "-p", FIND_PROMPT.format(city=U.city(), names="\n".join(names)), "--model", model(), "--output-format", "json",
-                        "--max-turns", str(4 + 2 * len(names)), "--allowedTools", "WebSearch", "--disallowedTools", blocked],
-                       cwd=HERE, capture_output=True, text=True, timeout=900)
-    if r.returncode:
-        raise RuntimeError((r.stderr or r.stdout)[-200:])
-    m = re.search(r"\{.*\}", json.loads(r.stdout).get("result", ""), re.S)
-    return json.loads(m.group(0)) if m else {}
+    return U.ask(FIND_PROMPT.format(city=U.city(), names="\n".join(names)), "discovery", timeout=900, tools="WebSearch", turns=4 + 2 * len(names))
 
 
 def parse_url(url):

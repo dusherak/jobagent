@@ -21,6 +21,7 @@ import json
 import re
 import sys
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -355,7 +356,8 @@ _SUFFIX = re.compile(r"\b(limited|ltd|llp|plc|lp|inc|llc|group|holdings|uk|inter
 
 
 def _norm(name):
-    return re.sub(r"\s+", " ", _SUFFIX.sub(" ", re.sub(r"[^a-z0-9& ]", " ", (name or "").lower()))).strip()
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name or "") if not unicodedata.combining(c))      # é -> e
+    return re.sub(r"\s+", " ", _SUFFIX.sub(" ", re.sub(r"[^a-z0-9 ]", " ", plain.lower().replace(".", "")))).strip()
 
 
 def refresh_sponsors(max_age_days=7):
@@ -364,9 +366,13 @@ def refresh_sponsors(max_age_days=7):
         return
     page = http_text("https://www.gov.uk/government/publications/register-of-licensed-sponsors-workers")
     m = re.search(r"https://assets\.publishing\.service\.gov\.uk/[^\"]+\.csv", page)
-    if m:
-        SPONSORS.parent.mkdir(exist_ok=True)
-        SPONSORS.write_text(http_text(m.group(0), timeout=180))
+    text = http_text(m.group(0), timeout=180) if m else ""
+    if "Organisation Name" not in text[:1000]:
+        raise RuntimeError("not the sponsor register")      # keep last week's copy
+    SPONSORS.parent.mkdir(exist_ok=True)
+    tmp = SPONSORS.with_suffix(".tmp")
+    tmp.write_text(text)
+    tmp.replace(SPONSORS)
 
 
 def sponsor_status(company):
@@ -383,6 +389,11 @@ def sponsor_status(company):
         return "?"
     if n in _SPONSOR_NAMES:
         return "yes"
+    letters = n.replace(" ", "")
+    if len(letters) > 5:                                      # "JPMorgan" is "J.P. Morgan" on the register
+        spaced = re.compile(r"\s?".join(letters) + r"\b")
+        if any(spaced.match(s) for s in _SPONSOR_NAMES):
+            return "likely"
     first = n.split()[0]
     return "likely" if len(first) > 3 and any(s.startswith(n) or s.split()[:1] == [first] and len(n.split()) == 1 for s in _SPONSOR_NAMES) else "?"
 
@@ -544,6 +555,8 @@ def main():
     except Exception as e:
         errors.append(f"rendered pages: {type(e).__name__}")
     progress.bump("boards_done")
+    if not jobs:                                              # offline, e.g. the Mac just woke up
+        raise SystemExit("No job board could be reached. Your saved jobs are unchanged.")
     progress.count(postings=len(jobs))
     progress.stage("boards", "done", f"{len(jobs):,} postings")
     progress.stage("filter")
@@ -702,5 +715,5 @@ if __name__ == "__main__":
     try:
         main()
     except BaseException as e:
-        progress.finish(False, f"Job search failed: {type(e).__name__}")
+        progress.finish(False, str(e) if isinstance(e, SystemExit) else f"Job search failed: {type(e).__name__}")
         raise
