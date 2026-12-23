@@ -280,6 +280,17 @@ class GmailTests(unittest.TestCase):
         self.assertEqual(parsed["actions"], [])
 
 
+    def test_the_gmail_check_can_only_read(self):
+        out = json.dumps({"type": "result", "subtype": "success", "result": "{}"})
+        args = HOME / "args"
+        gmail._run(self.fake_claude(f"printf '%s\\n' \"$@\" > '{args}'; echo '{out}'\n"), [], {})
+        a = args.read_text().split("\n")
+        self.assertEqual(a[a.index("--tools") + 1], "")
+        self.assertEqual(a[a.index("--allowedTools") + 1], ",".join(gmail.READ))
+        self.assertIn("send_message", a[a.index("--disallowedTools") + 1])
+        self.assertEqual(a[a.index("--permission-mode") + 1], "dontAsk")
+
+
 class WriteTests(unittest.TestCase):
     def test_a_failed_write_keeps_the_old_file(self):
         p = HOME / "x.json"
