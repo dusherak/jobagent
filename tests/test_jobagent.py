@@ -42,6 +42,25 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(self.hard("You have 1-3 years experience."), ["3+ years' experience"])
 
 
+    def test_years_that_are_not_asked_for(self):
+        for t in ("Less than 2 years' experience.", "No more than 2 years of work experience.", "Our partners have over 15 years of experience.",
+                  "You will gain 3 years of experience on rotation.", "Previous experience within an investment bank is desirable."):
+            self.assertEqual(self.hard(t), [], t)
+
+    def test_sponsorship_wording(self):
+        for t in ("We won't be able to sponsor your visa.", "Candidates requiring sponsorship will not be considered.", "We're not able to support visa applications."):
+            self.assertEqual(self.hard(t), ["No visa sponsorship"], t)
+        self.assertEqual(self.hard("We are able to sponsor Skilled Worker visas."), [])
+
+    def test_a_rule_claude_disagrees_with_is_shown_not_hidden(self):
+        rule = details.rules("Graduate Analyst", "The team is led by a director with 12 years of experience at a bank.")
+        self.assertEqual(details.verdict(rule, {})[1], "not_eligible")
+        flags, fit, reason = details.verdict(rule, {"level": "entry", "fit": "eligible"})
+        self.assertEqual((fit, flags[0]["hard"], "12 years" in reason), ("check", False, True))
+        self.assertEqual(details.verdict(rule, {"level": "experienced", "fit": "check"})[1], "not_eligible")
+        self.assertEqual(details.verdict(rule, {"level": "entry", "fit": "not_eligible"})[1], "not_eligible")
+
+
 class EnrichTests(unittest.TestCase):
     JOB = {"id": "a", "company": "Acme", "title": "Graduate Analyst", "location": "London", "url": "https://x/1"}
 
