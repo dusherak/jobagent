@@ -14,6 +14,18 @@ const clone = x => JSON.parse(JSON.stringify(x));
 const local = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString(); };
 const now = () => local().slice(0, 16), today = () => local().slice(0, 10);
 const fmt = (t, v) => t.replace(/\{\{|\}\}|\{(\w+)\}/g, (m, k) => k ? String(v[k]) : m[0]);          // Python's str.format
+function findJson(text) {                          // the first JSON object or list of objects, whatever prose or "[1]" references surround it
+  for (const m of text.matchAll(/[\[{]/g)) {
+    let depth = 0, quoted = false, i = m.index;
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (quoted) { if (c === "\\") i++; else if (c === '"') quoted = false; }
+      else if (c === '"') quoted = true; else if ("[{".includes(c)) depth++; else if ("]}".includes(c) && !--depth) break;
+    }
+    try { const v = JSON.parse(text.slice(m.index, i + 1)); if (!Array.isArray(v) || v.every(x => x && typeof x === "object" && !Array.isArray(x))) return v; } catch {}
+  }
+  return null;
+}
 const texts = x => typeof x === "string" ? [x] : x && typeof x === "object" ? Object.values(x).flatMap(texts) : [];
 const numbers = s => (s.match(/\d[\d.,]*/g) || []).map(n => n.replace(/^[.,]+|[.,]+$/g, "").replace(/,/g, ""));
 const newNumbers = (text, master) => { const known = new Set(texts(master).flatMap(numbers)); return numbers(text).filter(n => !known.has(n)); };
@@ -62,7 +74,7 @@ function weakSpots(all) {
   }
   return Object.fromEntries(D.types.filter(t => by[t]).map(t => [t, Math.round(by[t].reduce((x, y) => x + y, 0) / by[t].length * 10) / 10]));
 }
-if (typeof window === "undefined") { module.exports = { fmt, texts, newNumbers, verify, cvBody, clBody, mergeMail, weakSpots, verdict }; return; }
+if (typeof window === "undefined") { module.exports = { findJson, fmt, texts, newNumbers, verify, cvBody, clBody, mergeMail, weakSpots, verdict }; return; }
 
 /* ---------- storage ---------- */
 const fail = (msg) => { throw new Error(msg); };
@@ -115,8 +127,7 @@ async function ask(prompt, { tier = "default", web = false } = {}) {
   const sample = await window.claude?.use("sample") || fail("Claude isn't available in this view. Open the page on claude.ai.");
   const r = await sample(prompt, { modelTier: tier, cache: false, ...(web && { webSearch: true }) })
     .catch(x => fail(SAID[x.code] || "Claude didn't answer. Try again."));
-  try { return { out: JSON.parse(r.text.match(/\[[\s\S]*\]|\{[\s\S]*\}/)[0]), sources: (r.sources || []).map(s => s.url) }; }
-  catch { fail(r.truncated ? "Claude's answer was cut short. Try again." : "Claude didn't return a usable answer. Try again."); }
+  return { out: findJson(r.text) || fail(r.truncated ? "Claude's answer was cut short. Try again." : "Claude didn't return a usable answer. Try again.") };
 }
 
 /* ---------- background tasks: they run in this page, so they stop if it is closed ---------- */

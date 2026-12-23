@@ -52,6 +52,13 @@ class SameAsPython(unittest.TestCase):
         values = dict(name="{x} $& Jo", company="C", role="R", type="technical", question="Q?", covers="a; b", cv="{}", how="", answer="{{hi}}")
         self.assertEqual(self.js("h.fmt(a[0],a[1])", practice.FEEDBACK, values), practice.FEEDBACK.format(**values))
 
+    def test_the_answer_is_found_inside_prose(self):
+        for text, want in (('See [1] and {this}.\n```json\n{"a": ["]}", "\\""]}\n```\nSources: [2]', {"a": ["]}", '"']}), ('Here: [{"a": 1}] [3]', [{"a": 1}]), ("None found: []", [])):
+            self.assertEqual(U.find_json(text), want)
+            self.assertEqual(self.js("h.findJson(a[0])", text), want)
+        self.assertIsNone(self.js("h.findJson(a[0])", '[1] {"a": '))
+        self.assertRaises(RuntimeError, U.find_json, '[1] {"a": ')
+
     def test_gmail_merge(self):
         old = {"updates": [{"id": "1", "stage": "Applied"}, {"id": "2"}], "new": [{"company": "A", "role": "R"}], "actions": []}
         new = {"updates": [{"id": "1", "stage": "Interview"}], "new": [{"company": "a", "role": "r"}, {"company": "B"}], "warning": "w"}

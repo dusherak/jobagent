@@ -95,6 +95,18 @@ def model(job, fallback="sonnet"):
     return (read_json(config("models.json"), {}) or {}).get(job, fallback)
 
 
+def find_json(text):
+    """The first JSON object or list of objects in an answer, skipping prose and "[1]" style references around it."""
+    for m in re.finditer(r"[\[{]", text):
+        try:
+            v = json.JSONDecoder().raw_decode(text, m.start())[0]
+        except ValueError:
+            continue
+        if isinstance(v, dict) or all(isinstance(x, dict) for x in v):
+            return v
+    raise RuntimeError("Claude didn't return a usable answer. Try again.")
+
+
 def ask(prompt, job, timeout=420, tools="", turns=1):
     """Ask Claude for JSON. `job` picks the model.
 
@@ -107,11 +119,7 @@ def ask(prompt, job, timeout=420, tools="", turns=1):
                            cwd=empty, capture_output=True, text=True, timeout=timeout)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip()[-200:])
-    m = re.search(r"\[.*\]|\{.*\}", json.loads(r.stdout).get("result", ""), re.S)
-    try:
-        return json.loads(m.group(0))
-    except (AttributeError, ValueError):
-        raise RuntimeError("Claude didn't return a usable answer. Try again.") from None
+    return find_json(json.loads(r.stdout).get("result", ""))
 
 
 def profile():
