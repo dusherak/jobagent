@@ -143,23 +143,9 @@ Companies:
 {names}"""
 
 
-def model():
-    return U.model("discovery", "haiku")
-
-
 def find_urls(names):
     """One claude -p call with only WebSearch allowed. Returns {name: url}."""
-    import shutil
-    import subprocess
-    claude = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
-    blocked = "Bash,Edit,Write,NotebookEdit,Agent,Task,mcp__claude_ai_Gmail,mcp__claude_ai_Google_Drive,mcp__claude_ai_Google_Calendar,mcp__claude_ai_Claude_Docs"
-    r = subprocess.run([claude, "-p", FIND_PROMPT.format(city=U.city(), names="\n".join(names)), "--model", model(), "--output-format", "json",
-                        "--max-turns", str(4 + 2 * len(names)), "--allowedTools", "WebSearch", "--disallowedTools", blocked],
-                       cwd=HERE, capture_output=True, text=True, timeout=900)
-    if r.returncode:
-        raise RuntimeError((r.stderr or r.stdout)[-200:])
-    m = re.search(r"\{.*\}", json.loads(r.stdout).get("result", ""), re.S)
-    return json.loads(m.group(0)) if m else {}
+    return U.ask(FIND_PROMPT.format(city=U.city(), names="\n".join(names)), "discovery", timeout=900, tools="WebSearch", turns=4 + 2 * len(names))
 
 
 def parse_url(url):
@@ -239,14 +225,12 @@ def main(force=False):
         missing = still
 
     if added:
-        SOURCES.write_text(json.dumps(sources, indent=2, ensure_ascii=False) + "\n")
-    STATE.parent.mkdir(exist_ok=True)
-    STATE.write_text(json.dumps(checked, indent=1))
+        U.write_json(SOURCES, sources, indent=2)
+    U.write_json(STATE, checked)
     gaps = [m for m in missing if m["why"] == "dream firm"]
     for g in gaps:
         progress.event("fail", "Dream firm not covered", "Its careers site can't be read automatically; check it by hand" + (f": {g['url']}" if g.get("url") else ""), company=g["name"])
-    REPORT.parent.mkdir(exist_ok=True)
-    REPORT.write_text(json.dumps({"run": date.today().isoformat(), "checked": len(todo), "added": added, "not_found": missing}, indent=1, ensure_ascii=False))
+    U.write_json(REPORT, {"run": date.today().isoformat(), "checked": len(todo), "added": added, "not_found": missing})
     msg = f"Discovery: checked {len(todo)} firms, added {len(added)} new job boards" + (f", {len(gaps)} dream firms still need checking by hand" if gaps else "")
     progress.stage("discover", "done", msg)
     progress.finish(True, msg, final=False)

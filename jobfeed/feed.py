@@ -21,6 +21,7 @@ import json
 import re
 import sys
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -309,8 +310,7 @@ def targetjobs(filters, max_fetch=500, lookback_days=21):
                 cache[url] = rec
     keep_after = (TODAY - timedelta(days=90)).isoformat()
     cache = {u: r for u, r in cache.items() if r.get("cached", "") >= keep_after}
-    TJ_CACHE.parent.mkdir(exist_ok=True)
-    TJ_CACHE.write_text(json.dumps(cache))
+    U.write_json(TJ_CACHE, cache, indent=None)
     out = []
     for url, r in cache.items():
         if r["title"] and (not r["deadline"] or r["deadline"] >= TODAY.isoformat()):
@@ -356,7 +356,8 @@ _SUFFIX = re.compile(r"\b(limited|ltd|llp|plc|lp|inc|llc|group|holdings|uk|inter
 
 
 def _norm(name):
-    return re.sub(r"\s+", " ", _SUFFIX.sub(" ", re.sub(r"[^a-z0-9& ]", " ", (name or "").lower()))).strip()
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name or "") if not unicodedata.combining(c))      # é -> e
+    return re.sub(r"\s+", " ", _SUFFIX.sub(" ", re.sub(r"[^a-z0-9 ]", " ", plain.lower().replace(".", "")))).strip()
 
 
 def refresh_sponsors(max_age_days=7):
@@ -365,9 +366,13 @@ def refresh_sponsors(max_age_days=7):
         return
     page = http_text("https://www.gov.uk/government/publications/register-of-licensed-sponsors-workers")
     m = re.search(r"https://assets\.publishing\.service\.gov\.uk/[^\"]+\.csv", page)
-    if m:
-        SPONSORS.parent.mkdir(exist_ok=True)
-        SPONSORS.write_text(http_text(m.group(0), timeout=180))
+    text = http_text(m.group(0), timeout=180) if m else ""
+    if "Organisation Name" not in text[:1000]:
+        raise RuntimeError("not the sponsor register")      # keep last week's copy
+    SPONSORS.parent.mkdir(exist_ok=True)
+    tmp = SPONSORS.with_suffix(".tmp")
+    tmp.write_text(text)
+    tmp.replace(SPONSORS)
 
 
 def sponsor_status(company):
@@ -384,6 +389,11 @@ def sponsor_status(company):
         return "?"
     if n in _SPONSOR_NAMES:
         return "yes"
+    letters = n.replace(" ", "")
+    if len(letters) > 5:                                      # "JPMorgan" is "J.P. Morgan" on the register
+        spaced = re.compile(r"\s?".join(letters) + r"\b")
+        if any(spaced.match(s) for s in _SPONSOR_NAMES):
+            return "likely"
     first = n.split()[0]
     return "likely" if len(first) > 3 and any(s.startswith(n) or s.split()[:1] == [first] and len(n.split()) == 1 for s in _SPONSOR_NAMES) else "?"
 
@@ -545,6 +555,8 @@ def main():
     except Exception as e:
         errors.append(f"rendered pages: {type(e).__name__}")
     progress.bump("boards_done")
+    if not jobs:                                              # offline, e.g. the Mac just woke up
+        raise SystemExit("No job board could be reached. Your saved jobs are unchanged.")
     progress.count(postings=len(jobs))
     progress.stage("boards", "done", f"{len(jobs):,} postings")
     progress.stage("filter")
@@ -595,8 +607,7 @@ def main():
             e = agg.setdefault(m["company"], {"count": 0})
             e["count"] += 1
             e["last_seen"] = TODAY.isoformat()
-    agg_file.parent.mkdir(exist_ok=True)
-    agg_file.write_text(json.dumps(agg, indent=1, ensure_ascii=False))
+    U.write_json(agg_file, agg)
 
     recent = [m for m in matches if m["date"] >= cutoff and not m["undated_baseline"]]
     undated = [m for m in matches if m["undated_baseline"] and m["tier"] in ("grad", "intern") and (show_all or m["new"])]
@@ -685,14 +696,12 @@ def main():
                 w.writerow([m["company"], m["title"], m["url"], TODAY.isoformat(), "found",
                             f"posted {m['date']}; deadline {m['deadline'] or '?'}; visa sponsor {sponsor_status(m['company'])}; {m['location'][:60]}"])
 
-    U.DATA.mkdir(parents=True, exist_ok=True)
-    (U.DATA / "jobs.json").write_text(json.dumps({"updated": datetime.now().isoformat(timespec="minutes"),
-                                                         "max_age_days": max_age, "errors": errors, "jobs": site}, indent=1))
+    U.write_json(U.DATA / "jobs.json", {"updated": datetime.now().isoformat(timespec="minutes"),
+                                        "max_age_days": max_age, "errors": errors, "jobs": site})
 
     for m in matches:
         seen.setdefault(job_id(m), m["first_seen"])
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps({**seen, "_source_first_scan": source_start}))
+    U.write_json(STATE, {**seen, "_source_first_scan": source_start}, indent=None)
     print(f"{len(jobs)} postings scanned, {len(matches)} relevant, {len(recent)} posted in last {max_age} days, "
           f"{len(report)} in digest -> {out}")
     passed = sum(1 for r in site if r.get("fit") != "not_eligible" and r.get("want") != "no")
@@ -706,5 +715,5 @@ if __name__ == "__main__":
     try:
         main()
     except BaseException as e:
-        progress.finish(False, f"Job search failed: {type(e).__name__}")
+        progress.finish(False, str(e) if isinstance(e, SystemExit) else f"Job search failed: {type(e).__name__}")
         raise

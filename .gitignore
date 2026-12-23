@@ -20,3 +20,4 @@ jobfeed/.venv/
 __pycache__/
 *.pyc
 .DS_Store
+hosted/dist/

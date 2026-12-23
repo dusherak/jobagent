@@ -39,7 +39,8 @@ def main():
         print("Gmail:", gmail.check(log=lambda m: None))
     except Exception as e:
         print("Gmail: FAILED", str(e)[:300])
+    return r.returncode
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

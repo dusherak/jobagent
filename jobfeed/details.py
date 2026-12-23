@@ -13,8 +13,6 @@ import hashlib
 import html
 import json
 import re
-import shutil
-import subprocess
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -95,7 +93,8 @@ def fetch_text(job):
 NO_SPONSOR = [
     r"permanent right to work",
     r"(?:unable|not able|cannot|can ?not|can't|do not|don't|does not|will not|won't|are not able)\s+(?:to\s+)?(?:offer|provide|support|consider)\s+(?:any\s+)?(?:visa\s+|work\s+permit\s+)?sponsorship",
-    r"(?:unable|not able|cannot|can ?not|can't)\s+(?:to\s+)?sponsor",
+    r"(?:unable|not able|not be able|cannot|can ?not|can't|won't be able)\s+(?:to\s+)?(?:sponsor|(?:offer|provide|support)\s+(?:\w+\s+)?visa)",
+    r"(?:requir|need)\w*\s+(?:visa\s+)?sponsorship\s+(?:will|can)\s?not\s+be\s+(?:considered|accepted|progressed)",
     r"\bno\s+(?:visa\s+)?sponsorship",
     r"without\s+(?:the\s+need\s+for\s+)?(?:current\s+or\s+future\s+|any\s+)?(?:visa\s+|employer\s+)?sponsorship",
     r"sponsorship\s+(?:is\s+|will\s+)?not\s+(?:be\s+)?(?:available|offered|provided|possible)",
@@ -113,7 +112,11 @@ DEGREE_HI = [
     r"(?:completed|hold(?:ing)?|possess)\s+(?:a|an|your)\s+(?:master'?s|msc|postgraduate)",
     r"phd\s*(?:\(or equivalent\))?[^.\n]{0,30}(?:required|essential)|(?:require[sd]?|must have)[^.\n]{0,30}\bphd\b",
 ]
-EXPERIENCE = r"(?:minimum\s+(?:of\s+)?|at\s+least\s+)?(\d{1,2})\s*\+?\s*(?:-|–|to)?\s*(?:\d{1,2}\s*)?years?['’]?\s+(?:of\s+)?(?:relevant\s+|professional\s+|work(?:ing)?\s+|industry\s+|post[- ]qualification\s+|related\s+|prior\s+|full[- ]time\s+)*experience"
+EXPERIENCE = r"(?<!\d)(?:minimum\s+(?:of\s+)?|at\s+least\s+)?(\d{1,2}|two|three|four|five)(?!\d)\s*\+?\s*(?:-|–|to)?\s*(?:\d{1,2}\s*)?years?['’]?\s+(?:of\s+)?(?:relevant\s+|professional\s+|work(?:ing)?\s+|industry\s+|post[- ]qualification\s+|related\s+|prior\s+|full[- ]time\s+)*experience"
+NUMBERS = {"two": 2, "three": 3, "four": 4, "five": 5}
+# the years belong to someone else, or they are a ceiling or something the job gives you
+NOT_ASKED = r"no (?:prior )?experience|not required|\b0\s*(?:-|–|to)\s*\d|up to|less than|fewer than|under\s+\d|no more than|maximum|\bgain|towards|\bour\b|\bwe\b|with(?:in)? a team|(?:managers|partners|colleagues|professionals|people) (?:who|with)"
+SOFT = r"not (?:required|necessary|essential|needed)|desirable|preferred|advantage|a plus|beneficial|bonus|nice to have"
 ENTRY_WORDS = r"graduate|junior|intern|internship|placement|trainee|entry|campus|20\d\d|summer|off[- ]cycle|apprentice|analyst program|associate consultant|consultant"
 
 
@@ -145,18 +148,21 @@ def rules(title, text):
                 break
     for p in DEGREE_HI:
         m = re.search(p, t)
-        if m and not re.search(r"or equivalent experience|desirable|preferred|advantage|a plus|nice to have|bachelor'?s or master'?s|undergraduate or postgraduate|bachelor", t[m.start():m.end() + 60]):
+        if m and not re.search(r"or equivalent experience|desirable|preferred|advantage|a plus|nice to have|bachelor|undergraduate|later in your career|study leave|support", t[max(0, m.start() - 40):m.end() + 60]):
             flags.append({"key": "degree", "label": "Master's / PhD required", "quote": _quote(text, m), "hard": True})
             break
     for m in re.finditer(EXPERIENCE, t):
+        first = NUMBERS.get(m.group(1)) or int(m.group(1))
         nums = [int(x) for x in re.findall(r"\d{1,2}", m.group(0))]
-        n = max(nums) if len(nums) > 1 and nums[0] >= 1 else int(m.group(1))   # "1–3 years" counts as 3
-        ctx = t[max(0, m.start() - 40):m.end() + 20]
-        if n >= 2 and not re.search(r"no (?:prior )?experience|not required|0\s*-\s*\d|up to", ctx):
+        n = max(nums) if len(nums) > 1 and nums[0] >= 1 else first   # "1–3 years" counts as 3
+        # above 15 it's the firm describing itself ("over 25 years of experience")
+        before = re.split(r"[.;•\n]", t[max(0, m.start() - 60):m.start()])[-1]     # same sentence only
+        ctx = before + t[m.start():m.end() + 25]
+        if n >= 2 and first <= 15 and not re.search(NOT_ASKED + "|" + SOFT, ctx):
             flags.append({"key": "experience", "label": f"{n}+ years' experience", "quote": _quote(text, m), "hard": True})
             break
     m = re.search(r"supervis\w*\s+(?:and\s+\w+\s+)?(?:of\s+|to\s+)?(?:junior\s+)?analysts|mentor(?:ing|ship)?\s+(?:and\s+\w+\s+)?(?:to\s+|of\s+)?(?:junior\s+)?analysts|(?:previous|prior|proven|demonstrable)\s+(?:\w+\s+){0,2}experience\s+(?:in|as|within)\s+(?:an?\s+)?(?:investment bank|m&a|private equity)", t)
-    if m:
+    if m and not re.search(SOFT, re.split(r"[.;•\n]", t[m.end():m.end() + 80])[0]):
         flags.append({"key": "experience", "label": "Requires prior experience", "quote": _quote(text, m), "hard": True})
     tl = title.lower()
     if re.search(r"\bassociate\b", tl) and not re.search(ENTRY_WORDS, tl):
@@ -231,30 +237,49 @@ def model(job):
 
 
 def ai_batch(items):
-    claude = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
-    profile = U.profile()
     postings = "\n\n".join(f"### id={i['id']} | {i['company']} | {i['title']} | {i['location']}\n{focus(i['text'])}" for i in items)
-    blocked = "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,mcp__claude_ai_Gmail,mcp__claude_ai_Google_Drive,mcp__claude_ai_Google_Calendar,mcp__claude_ai_Claude_Docs"
-    r = subprocess.run([claude, "-p", AI_PROMPT.format(postings=postings, profile=profile, name=U.name()), "--model", model("screening"), "--output-format", "json",
-                        "--max-turns", "1", "--disallowedTools", blocked], cwd=HERE, capture_output=True, text=True, timeout=420)
-    if r.returncode:
-        raise RuntimeError((r.stderr or r.stdout)[-200:])
-    result = json.loads(r.stdout).get("result", "")
-    m = re.search(r"\[.*\]", result, re.S)
-    return {o["id"]: o for o in json.loads(m.group(0))} if m else {}
+    return {o["id"]: o for o in U.ask(AI_PROMPT.format(postings=postings, profile=U.profile(), name=U.name()), "screening")}
 
 
 # ---------- main entry ----------
 
+def verdict(rule_flags, ai, unread=False, has_text=True):
+    """Combine the fixed rules with Claude's reading: (flags, fit, reason).
+    If Claude read the posting and disagrees with a rule, the job is shown as "check" instead of being hidden."""
+    flags = [dict(f) for f in rule_flags]
+    agrees = {"no_sponsorship": ("visa", {"no_sponsorship"}), "degree": ("degree", {"masters", "phd"}), "experience": ("level", {"experienced"})}
+    doubt = []
+    for f in flags:
+        field, bad = agrees.get(f["key"], ("", ()))
+        if f.get("hard") and ai.get(field) and ai[field] not in bad:
+            f["hard"] = False
+            doubt.append(f)
+        if f["key"] == "level" and ai.get("level") == "experienced":      # Claude confirms the soft Associate flag
+            f.update(hard=True, label="Experienced hire (Associate-level)")
+    keys = {f["key"] for f in flags}
+    if ai.get("visa") == "no_sponsorship" and "no_sponsorship" not in keys:
+        flags.append({"key": "no_sponsorship", "label": "No visa sponsorship", "quote": ai.get("visa_quote", ""), "hard": True})
+    if ai.get("degree") in ("masters", "phd") and "degree" not in keys:
+        flags.append({"key": "degree", "label": f"{ai['degree'].title()} required", "quote": "", "hard": True})
+    if ai.get("level") == "experienced" and not keys & {"experience", "level"}:
+        flags.append({"key": "level", "label": "Experienced hire", "quote": "", "hard": True})
+    said = lambda f: f["label"] + (f': “{f["quote"]}”' if f.get("quote") else "")
+    hard = next((f for f in flags if f.get("hard")), None)
+    if hard:
+        return flags, "not_eligible", said(hard)
+    if doubt and ai.get("fit") != "not_eligible":
+        return flags, "check", "Read this line yourself. " + said(doubt[0])
+    if unread:                                     # the AI read failed; it is retried on the next run
+        return flags, "check", "Not screened yet, only the fixed rules ran"
+    return flags, ai.get("fit") or ("eligible" if has_text else "check"), ai.get("reason", "")
+
+
 def live_verdict(job, ai, flags):
     """Tell the website's Live view what the screening just decided for one posting."""
-    hard = [f for f in flags if f.get("hard")]
+    _, fit, reason = verdict(flags, ai)
     who = dict(company=job["company"])
-    if hard:
-        progress.event("fail", job["title"], hard[0]["label"], **who)
-    elif ai.get("fit") == "not_eligible" or ai.get("visa") == "no_sponsorship" or ai.get("level") == "experienced" \
-            or ai.get("degree") in ("masters", "phd"):
-        progress.event("fail", job["title"], ai.get("reason", ""), **who)
+    if fit == "not_eligible":
+        progress.event("fail", job["title"], reason, **who)
     elif ai.get("interest") == "no":
         progress.event("fail", job["title"], "Not your kind of role: " + ai.get("interest_reason", ""), **who)
     else:
@@ -263,7 +288,11 @@ def live_verdict(job, ai, flags):
 
 def enrich(jobs, use_ai=True, log=print, max_fetch=400):
     cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
-    todo = [j for j in jobs if j["id"] not in cache][:max_fetch]
+    today = date.today().isoformat()
+    # new jobs first, then pages that gave no text on an earlier day (site down, bot check)
+    todo = [j for j in jobs if j["id"] not in cache]
+    todo += [j for j in jobs if j["id"] in cache and not cache[j["id"]].get("text") and cache[j["id"]].get("fetched") != today]
+    todo = todo[:max_fetch]
     progress.stage("read", detail=f"{len(todo)} new" if todo else "nothing new")
     progress.count(read_total=len(todo), read_done=0)
     if todo:
@@ -273,7 +302,7 @@ def enrich(jobs, use_ai=True, log=print, max_fetch=400):
             return j, fetch_text(j)
         with ThreadPoolExecutor(6) as ex:
             for j, text in ex.map(work, todo):
-                cache[j["id"]] = {"fetched": date.today().isoformat(), "text": text[:9000], "hash": hashlib.sha1(text.encode()).hexdigest()[:10]}
+                cache[j["id"]] = {"fetched": today, "text": text[:9000], "hash": hashlib.sha1(text.encode()).hexdigest()[:10]}
                 progress.bump("read_done", current=f"{j['company']}: {j['title']}")
     progress.stage("read", "done", f"{len(todo)} read")
     # rules for everyone (cheap; re-run so rule improvements apply to cached jobs)
@@ -301,32 +330,17 @@ def enrich(jobs, use_ai=True, log=print, max_fetch=400):
             for b, res in zip(batches, ex.map(run, batches)):
                 progress.bump("screen_done", len(b), current=f"AI screening postings, 12 at a time ({len(batches)} batches, 3 in parallel)")
                 for jid, o in res.items():
-                    if jid in cache:
+                    if jid in byid and jid in cache:
                         cache[jid]["ai"] = o
                         live_verdict(byid[jid], o, cache[jid].get("rules", []))
         progress.stage("screen", "done", f"{len(need)} screened")
-    CACHE.parent.mkdir(exist_ok=True)
-    CACHE.write_text(json.dumps(cache, ensure_ascii=False))
+    U.write_json(CACHE, cache, indent=None)
 
     for j in jobs:
         c = cache.get(j["id"], {})
-        flags, ai = list(c.get("rules", [])), c.get("ai") or {}
-        if ai.get("visa") == "no_sponsorship" and not any(f["key"] == "no_sponsorship" for f in flags):
-            flags.append({"key": "no_sponsorship", "label": "No visa sponsorship", "quote": ai.get("visa_quote", ""), "hard": True})
-        if ai.get("degree") in ("masters", "phd") and not any(f["key"] == "degree" for f in flags):
-            flags.append({"key": "degree", "label": f"{ai['degree'].title()} required", "quote": "", "hard": True})
-        if ai.get("level") == "experienced" and not any(f["key"] in ("experience", "level") for f in flags):
-            flags.append({"key": "level", "label": "Experienced hire", "quote": "", "hard": True})
-        for f in flags:                           # AI confirmation hardens the soft Associate flag
-            if f["key"] == "level" and ai.get("level") == "experienced":
-                f["hard"] = True
-                f["label"] = "Experienced hire (Associate-level)"
-        hard = [f for f in flags if f.get("hard")]
-        fit = "not_eligible" if hard else (ai.get("fit") or ("check" if not c.get("text") else "eligible"))
-        if fit == "not_eligible" and not hard and ai.get("fit") == "not_eligible":
-            pass
-        j.update(summary=ai.get("summary", ""), requirements=ai.get("requirements", []), start=ai.get("start", ""),
-                 flags=flags, fit=fit, reason=(hard[0]["label"] + (f': “{hard[0]["quote"]}”' if hard[0].get("quote") else "")) if hard else ai.get("reason", ""),
+        ai = c.get("ai") or {}
+        flags, fit, reason = verdict(c.get("rules", []), ai, unread=bool(use_ai and c.get("text") and not ai), has_text=bool(c.get("text")))
+        j.update(summary=ai.get("summary", ""), requirements=ai.get("requirements", []), start=ai.get("start", ""), flags=flags, fit=fit, reason=reason,
                  want=ai.get("interest", ""), want_reason=ai.get("interest_reason", ""),
                  has_details=bool(c.get("text")), excerpt="" if ai.get("summary") else (c.get("text", "")[:280]))
     return jobs

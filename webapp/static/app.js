@@ -4,12 +4,13 @@
 /* ================= utilities ================= */
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const api = async (url, body) => {
+const link = u => /^https?:\/\//i.test(u || "") ? esc(u) : "#";   // job links come from outside: never javascript:
+const api = window.HOSTED?.api || (async (url, body) => {   // HOSTED: the claude.ai version, see hosted/
   const r = await fetch(url, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error || `Request failed (${r.status})`);
   return d;
-};
+});
 const today0 = () => new Date(new Date().toDateString());
 const days = iso => iso ? Math.round((today0() - new Date(iso.slice(0, 10))) / 864e5) : null;
 const ago = iso => { const d = days(iso); return d === null ? "" : d <= 0 ? "today" : d === 1 ? "yesterday" : d < 30 ? `${d}d ago` : `${Math.round(d / 30)}mo ago`; };
@@ -48,14 +49,18 @@ Object.assign(S, store.get("ui", {}));
 S.closed = new Set(store.get("closed", ["Rejected"]));
 const saveUI = () => store.set("ui", { jf: S.jf, jsort: S.jsort, af: S.af });
 const appById = id => S.apps.find(a => a.id === id);
+const updates = () => (S.gmail.updates || []).filter(u => appById(u.id));   // skip ones whose application was deleted
+const tailored = (a, kind) => (a.files || []).find(f => f.kind === kind && /tailored/.test(f.name));
 const lastAt = a => (a.history?.length ? a.history[a.history.length - 1].at : a.applied) || "";
 
 /* ================= loading ================= */
 async function loadJobs() { S.jobs = await api("/api/jobs"); renderJobs(); renderHome(); }
 async function loadApps() { const d = await api("/api/applications"); S.apps = d.applications; S.generalFiles = d.general_files || []; renderApps(); renderHome(); renderDocs(); if (S.drawerId) renderDrawer(); }
 async function loadGmail() { S.gmail = await api("/api/gmail"); renderReview(); renderHome(); badge(); }
+const loadAll = () => Promise.all([loadJobs(), loadApps()]).then(loadGmail);
+if (window.HOSTED) HOSTED.reload = loadAll;
 function badge() {
-  const n = (S.gmail.updates?.length || 0) + (S.gmail.new?.length || 0);
+  const n = updates().length + (S.gmail.new?.length || 0);
   $("appsBadge").hidden = !n; $("appsBadge").textContent = n;
 }
 
@@ -70,6 +75,7 @@ function showTab(t) {
   if (t === "live") livePoll();
 }
 function applyTheme() {
+  if (window.HOSTED) return;                       // claude.ai sets it
   const t = store.get("themeChoice", "auto");
   if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
   try { t === "auto" ? localStorage.removeItem("theme") : localStorage.setItem("theme", t); } catch {}
@@ -87,11 +93,11 @@ function renderHome() {
   const todos = [];
   (S.gmail.actions || []).forEach(x => todos.push({ ic: "alert", c: x.deadline && -days(x.deadline) <= 3 ? "red" : "amber",
     t: `${x.company}: ${x.action}`, s: x.deadline ? `Due ${fmt(x.deadline)} · ${until(x.deadline)}` : "From Gmail", go: () => { showTab("apps"); } }));
-  const nSugg = (S.gmail.updates?.length || 0) + (S.gmail.new?.length || 0);
+  const nSugg = updates().length + (S.gmail.new?.length || 0);
   if (nSugg) todos.push({ ic: "mail", c: "blue", t: `Review ${nSugg} update${nSugg > 1 ? "s" : ""} found in Gmail`, s: `Checked ${ago(S.gmail.checked)}`, go: () => showTab("apps") });
   S.apps.filter(a => a.stage === "Saved" && a.deadline && -days(a.deadline) <= 7 && -days(a.deadline) >= 0)
     .forEach(a => todos.push({ ic: "clock", c: "red", t: `Apply to ${a.company}`, s: `${a.role || ""} · closes ${until(a.deadline)}`, go: () => openDrawer(a.id) }));
-  S.apps.filter(a => a.stage === "Interview").forEach(a => todos.push({ ic: "check", c: "blue", t: `Prepare: ${a.company} interview`, s: a.status, go: () => openDrawer(a.id) }));
+  S.apps.filter(a => a.stage === "Interview").forEach(a => todos.push({ ic: "check", c: "blue", t: `Practise: ${a.company} interview`, s: a.status || a.role, go: () => openPractice(a.id) }));
   S.apps.filter(a => a.stage === "Saved" && !a.deadline).slice(0, 3).forEach(a => todos.push({ ic: "bookmark", c: "", t: `Saved: ${a.company}`, s: a.role || "Decide and apply", go: () => openDrawer(a.id) }));
 
   const top = jobs.filter(j => fitOK(j) && j.fit !== "check" && !j.app_id && !j.undated && (j.dream || j.tier === "grad") && days(j.date) <= 7)
@@ -121,7 +127,7 @@ function renderHome() {
         <div class="card"><div class="card-h"><h2>Fresh roles worth a look</h2><button class="btn ghost sm" data-go="jobs:All">All jobs</button></div>
           ${top.length ? top.map(j => `<div class="mini">${av(j.company)}<div class="main"><div><b>${j.dream ? "★ " : ""}${esc(j.company)}</b> · ${esc(j.title)}</div>
             <div>${esc(j.summary || `Posted ${ago(j.date)}`)}${j.deadline ? ` · closes ${fmt(j.deadline)}` : ""}</div></div>
-            <a class="btn ghost sm" href="${esc(j.url)}" target="_blank" rel="noopener" title="Open posting">${icon("ext")}</a>
+            <a class="btn ghost sm" href="${link(j.url)}" target="_blank" rel="noopener" title="Open posting">${icon("ext")}</a>
             <button class="btn sm" data-save="${j.id}">${icon("bookmark")}Save</button></div>`).join("") :
             `<div class="empty" style="padding:28px">No new graduate or dream-firm roles this week.</div>`}
         </div>
@@ -170,10 +176,10 @@ function jobDetails(j) {
     ${j.summary ? `<p class="jd-sum">${esc(j.summary)}</p>` : j.excerpt ? `<p class="jd-sum muted">${esc(j.excerpt)}…</p>` :
       `<p class="jd-sum muted">${j.has_details === false ? "Couldn't read this posting automatically. Open it to check." : "Details not read yet. Press Update jobs."}</p>`}
     ${(j.requirements || []).length ? `<ul class="jd-req">${j.requirements.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
-    ${flags.filter(f => f.key !== "sponsors" || true).length ? `<div class="jd-flags">${flags.map(f => `<div class="jd-flag ${f.hard ? "hard" : f.key === "sponsors" ? "good" : "soft"}">
+    ${flags.length ? `<div class="jd-flags">${flags.map(f => `<div class="jd-flag ${f.hard ? "hard" : f.key === "sponsors" ? "good" : "soft"}">
       <b>${esc(f.label)}</b>${f.quote ? `<span>“${esc(f.quote)}”</span>` : ""}</div>`).join("")}</div>` : ""}
     <div class="jd-foot">${j.start ? `<span class="muted small">Start: ${esc(j.start)}</span>` : ""}<span class="grow"></span>
-      <a class="btn sm" href="${esc(j.url)}" target="_blank" rel="noopener">${icon("ext")}Open posting</a>
+      <a class="btn sm" href="${link(j.url)}" target="_blank" rel="noopener">${icon("ext")}Open posting</a>
       ${j.app_id ? "" : `<button class="btn sm" data-save="${j.id}">${icon("bookmark")}Save</button>
       ${fitOK(j) ? `<button class="btn accent sm" data-tailorjob="${j.id}">${icon("spark")}Tailor</button>` : ""}`}</div>
   </div>`;
@@ -202,7 +208,7 @@ function renderJobs() {
       <div class="main"><div class="l1"><span class="co">${esc(j.company)}</span>${j.dream ? '<span class="tag star">★ Dream</span>' : ""}
         ${j.ai ? '<span class="tag ai">AI</span>' : ""}${j.new && !j.undated ? '<span class="tag new">New</span>' : ""}
         ${hard ? `<span class="tag danger">${esc(hard.label)}</span>` : j.fit === "not_eligible" ? `<span class="tag danger" title="${esc(j.reason)}">Not a fit</span>` : j.want === "no" ? `<span class="tag danger" title="${esc(j.want_reason || "")}">Not for you</span>` : (j.flags || []).some(f => !f.hard && f.key !== "sponsors") ? '<span class="tag warn">Check level</span>' : j.fit === "eligible" ? '<span class="tag good">Eligible</span>' : ""}</div>
-        <a class="title" href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a>
+        <a class="title" href="${link(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a>
         <div class="l3"><span>${j.undated ? "Date unknown" : `Posted ${ago(j.date)}${j.posted ? "" : "*"}`}</span>
           ${j.deadline ? `<span class="${dl !== null && dl <= 7 ? "due" : ""}">Closes ${fmt(j.deadline)}${dl !== null && dl <= 7 ? ` · ${until(j.deadline)}` : ""}</span>` : ""}
           <span>${esc(j.location.slice(0, 42))}</span>${visaLabel(j)}</div></div>
@@ -266,7 +272,7 @@ function renderApps() {
 
 /* ---------- Gmail review ---------- */
 function renderReview() {
-  const G = S.gmail, ups = G.updates || [], news = G.new || [], acts = G.actions || [];
+  const G = S.gmail, ups = updates(), news = G.new || [], acts = G.actions || [];
   const n = ups.length + news.length;
   if (!G.checked || (!n && !acts.length)) { $("review").innerHTML = G.checked ? `<p class="muted small" style="margin:-6px 0 14px">Gmail checked ${ago(G.checked)} · nothing new.</p>` : ""; return; }
   const open = store.get("reviewOpen", true);
@@ -274,21 +280,21 @@ function renderReview() {
       <div style="display:flex;gap:6px">${ups.length > 1 && open ? `<button class="btn sm" data-gm="applyAll">Apply all ${ups.length}</button>` : ""}
       <button class="btn ghost sm" data-gm="toggle">${open ? "Hide" : "Review"}</button></div></div>
     ${open ? `${G.warning ? `<div class="note">${esc(G.warning)}</div>` : ""}
-      ${acts.map(x => `<div class="sugg"><span class="tag warn">To do</span><div class="main"><b>${esc(x.company)}</b> · ${esc(x.action)}${x.deadline ? ` · <span class="due">due ${fmt(x.deadline)}</span>` : ""}<div class="ev">${esc(x.evidence)}</div></div></div>`).join("")}
-      ${ups.map((u, i) => { const a = appById(u.id); return a ? `<div class="sugg">${av(a.company)}<div class="main"><b>${esc(a.company)}</b> <span class="muted">${esc(a.role || "")}</span><br>
+      ${acts.map((x, i) => `<div class="sugg"><span class="tag warn">To do</span><div class="main"><b>${esc(x.company)}</b> · ${esc(x.action)}${x.deadline ? ` · <span class="due">due ${fmt(x.deadline)}</span>` : ""}<div class="ev">${esc(x.evidence)}</div></div>
+        <button class="btn ghost sm" data-gm="done" data-i="${i}">Done</button></div>`).join("")}
+      ${ups.map((u, i) => { const a = appById(u.id); return `<div class="sugg">${av(a.company)}<div class="main"><b>${esc(a.company)}</b> <span class="muted">${esc(a.role || "")}</span><br>
         ${stagePill(a.stage)}<span class="arrow">→</span>${stagePill(u.stage)} <span class="t2">${esc(u.status)}</span>
         ${u.confidence && u.confidence !== "high" ? `<span class="tag warn">${esc(u.confidence)} confidence</span>` : ""}<div class="ev">${esc(u.evidence)}</div></div>
-        <div style="display:flex;gap:4px"><button class="btn sm" data-gm="apply" data-i="${i}">Apply</button><button class="btn ghost sm" data-gm="ignore" data-i="${i}">Ignore</button></div></div>` : ""; }).join("")}
+        <div style="display:flex;gap:4px"><button class="btn sm" data-gm="apply" data-i="${i}">Apply</button><button class="btn ghost sm" data-gm="ignore" data-i="${i}">Ignore</button></div></div>`; }).join("")}
       ${news.length ? `<div class="group-h" style="cursor:default">Not in your tracker <span class="count">${news.length}</span></div>` + news.map((x, i) => `<div class="sugg">${av(x.company)}
         <div class="main"><b>${esc(x.company)}</b> <span class="muted">${esc(x.role || "")}</span><br>${stagePill(x.stage)} <span class="t2">${esc(x.status)}</span><div class="ev">${esc(x.evidence)}</div></div>
         <div style="display:flex;gap:4px"><button class="btn sm" data-gm="add" data-i="${i}">Add</button><button class="btn ghost sm" data-gm="skip" data-i="${i}">Ignore</button></div></div>`).join("") : ""}` : ""}
   </div>`;
 }
-async function resolveGmail(list, index) { S.gmail = await api("/api/gmail/resolve", { list, index }); renderReview(); badge(); renderHome(); }
-async function applyUpdate(i) {
-  const u = S.gmail.updates[i];
+async function resolveGmail(list, item) { S.gmail = await api("/api/gmail/resolve", { list, item }); renderReview(); badge(); renderHome(); }
+async function applyUpdate(u) {
   await api(`/api/applications/${u.id}`, { stage: u.stage, status: u.status, _source: "gmail" });
-  await resolveGmail("updates", i);
+  await resolveGmail("updates", u);
   await loadApps();
 }
 
@@ -311,6 +317,7 @@ function renderDrawer() {
           <label>Applied<input type="date" data-field="applied" value="${esc(a.applied || "")}"></label>
           <label>Deadline<input type="date" data-field="deadline" value="${esc(a.deadline || "")}"></label>
           <label class="full">Posting link<input type="url" data-field="link" value="${esc(a.link || "")}" placeholder="https://…"></label>
+          <label class="full">Posting text<textarea class="inp" data-field="posting" rows="2" placeholder="Paste the job description if the link needs a login or can't be read">${esc(a.posting || "")}</textarea></label>
         </div></div>
       ${(() => { const j = a.link && S.jobs.jobs.find(x => x.url === a.link); return j && (j.summary || (j.flags || []).length) ? `<div class="d-sec"><h3>About this role</h3>${jobDetails({ ...j, app_id: a.id })}</div>` : ""; })()}
       <div class="d-sec"><h3>Documents <span>${a.tailored ? `<button class="btn ghost sm" data-studio="${a.id}">${icon("spark")}Open studio</button>` : ""}</span></h3>
@@ -320,8 +327,9 @@ function renderDrawer() {
         <label class="drop" id="drop">Drop a PDF or Word file here, or click to attach<input type="file" accept=".pdf,.doc,.docx" hidden id="fileIn"></label>
         <div style="margin-top:10px">${t.running ? `<button class="btn" disabled><span class="spin"></span>${esc(t.progress || "Tailoring…")}</button>` :
           `<button class="btn accent" data-tailor="${a.id}">${icon("spark")}${a.tailored ? "Regenerate tailored CV & letter" : "Tailor CV & cover letter"}</button>`}
-          ${!a.link ? `<p class="muted small" style="margin:6px 0 0">Tip: add the posting link first so the documents match the job description.</p>` : ""}
+          ${!a.link && !a.posting ? `<p class="muted small" style="margin:6px 0 0">Tip: add the posting link or text first so the documents match the job description.</p>` : ""}
           ${t.ok === false ? `<p class="due small" style="margin:6px 0 0">Last attempt failed: ${esc(t.message)}</p>` : ""}</div></div>
+      <div class="d-sec"><h3>Interview practice</h3><button class="btn" data-practice="${a.id}">${icon("mic")}Practise for this role</button></div>
       <div class="d-sec"><h3>Notes</h3><textarea class="inp" data-field="notes" rows="3" placeholder="Contacts, referral, interview prep…">${esc(a.notes || "")}</textarea></div>
       <div class="d-sec"><h3>Timeline</h3><div class="timeline">
         ${[...(a.history || [])].reverse().map(h => `<div class="tl" style="--c:${h.stage ? SC(h.stage) : "var(--muted)"}">
@@ -330,7 +338,7 @@ function renderDrawer() {
       </div></div>
     </div>
     <div class="d-foot"><button class="btn ghost danger sm" data-act="deleteApp">${icon("trash")}Delete</button>
-      ${a.link ? `<a class="btn sm" href="${esc(a.link)}" target="_blank" rel="noopener">${icon("ext")}Open posting</a>` : ""}</div>`;
+      ${a.link ? `<a class="btn sm" href="${link(a.link)}" target="_blank" rel="noopener">${icon("ext")}Open posting</a>` : ""}</div>`;
   const drop = $("drop"), fin = $("fileIn");
   ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
@@ -358,7 +366,7 @@ function renderDocs() {
     ${running.length ? `<div class="list" style="margin-bottom:14px">${running.map(a => `<div class="item" data-studio="${a.id}">${av(a.company)}<div class="main">
       <div class="l1"><span class="co">${esc(a.company)}</span></div><span class="title t2">${esc(a.role)}</span></div>
       <div class="side"><span class="spin"></span><span class="small t2">${esc(S.tasks["tailor:" + a.id].progress || "Working…")}</span></div></div>`).join("")}</div>` : ""}
-    ${packs.length ? `<div class="list">${packs.map(a => { const cv = (a.files || []).find(f => f.kind === "CV" && /tailored/.test(f.name)), cl = (a.files || []).find(f => f.kind === "Cover letter" && /tailored/.test(f.name));
+    ${packs.length ? `<div class="list">${packs.map(a => { const cv = tailored(a, "CV"), cl = tailored(a, "Cover letter");
       return `<div class="item" data-studio="${a.id}">${av(a.company)}<div class="main"><div class="l1"><span class="co">${esc(a.company)}</span></div>
         <span class="title t2">${esc(a.role)}</span><div class="l3"><span>Updated ${ago(lastAt(a))}</span>${stagePill(a.stage)}</div></div>
         <div class="side">${cv ? `<a class="btn sm" href="/files/${encodeURIComponent(cv.name)}" target="_blank" rel="noopener">${icon("down")}CV</a>` : ""}
@@ -366,7 +374,7 @@ function renderDocs() {
           <button class="btn sm">${icon("spark")}Open</button></div></div>`; }).join("")}</div>` :
     `<div class="card"><div class="empty"><b>No tailored documents yet</b>Press <b>Tailor</b> on any job, or <b>Tailor CV &amp; cover letter</b> inside an application.<br>
       You get a one-page CV that keeps your format, a ~350-word letter, an honest fit assessment, ATS keyword check and sources for every company fact.</div></div>`}
-    <p class="muted small" style="margin-top:14px">Master CV: <code>cv/master.json</code> in your user folder · Voice: your past letters (<code>cv/own_letters.md</code>).
+    <p class="muted small" style="margin-top:14px">${window.HOSTED ? "Your master CV and past letters are under Profile." : "Master CV: <code>cv/master.json</code> in your user folder · Voice: your past letters (<code>cv/own_letters.md</code>)."}
       ${(S.generalFiles || []).map(f => `<a href="/files/${encodeURIComponent(f.name)}" target="_blank" rel="noopener">Open master CV PDF</a>`).join("")}</p>`;
 }
 
@@ -381,15 +389,15 @@ async function openStudio(id) {
 function closeStudio() { S.studioId = null; $("studio").classList.remove("on"); document.body.style.overflow = ""; }
 function renderStudio() {
   const a = appById(S.studioId); if (!a) return closeStudio();
-  const t = S.tasks[`tailor:${a.id}`] || {}, D = S.studioData, stamp = Date.now();
+  const t = S.tasks[`tailor:${a.id}`] || {}, D = S.studioData, stamp = Date.now(), cvFile = tailored(a, "CV"), clFile = tailored(a, "Cover letter");
   const head = `<div class="st-head"><button class="icon-btn" data-act="closeStudio" title="Back (Esc)">${icon("x")}</button>${av(a.company)}
     <div class="main"><b>${esc(a.company)}</b> <span class="t2">${esc(a.role)}</span></div>
-    ${D && !t.running ? `<a class="btn sm" href="/files/${encodeURIComponent(`${S.me.file_prefix} resume ${a.company.replace(/[^\w &.-]/g, "").trim()} (tailored).pdf`)}" target="_blank" rel="noopener">${icon("down")}CV PDF</a>
-      <a class="btn sm" href="/files/${encodeURIComponent(`${S.me.file_prefix} Cover Letter ${a.company.replace(/[^\w &.-]/g, "").trim()} (tailored).pdf`)}" target="_blank" rel="noopener">${icon("down")}Letter PDF</a>
+    ${D && !t.running ? `${cvFile ? `<a class="btn sm" href="/files/${encodeURIComponent(cvFile.name)}" target="_blank" rel="noopener">${icon("down")}CV PDF</a>` : ""}
+      ${clFile ? `<a class="btn sm" href="/files/${encodeURIComponent(clFile.name)}" target="_blank" rel="noopener">${icon("down")}Letter PDF</a>` : ""}
       <button class="btn sm" data-tailor="${a.id}" title="Write fresh versions">${icon("refresh")}Regenerate</button>
       <button class="btn primary sm" data-act="saveStudio">${icon("check")}Save &amp; rebuild PDFs</button>` : ""}</div>`;
   if (t.running || !D) {
-    $("studio").innerHTML = head + `<div class="wait">${t.running ? `<span class="spin"></span><div><b>${esc(t.progress || "Working…")}</b><br><span class="muted small">Reading the posting, researching ${esc(a.company)}, then writing. Usually 1–3 minutes. You can close this; it keeps going.</span></div>` :
+    $("studio").innerHTML = head + `<div class="wait">${t.running ? `<span class="spin"></span><div><b>${esc(t.progress || "Working…")}</b><br><span class="muted small">Reading the posting, researching ${esc(a.company)}, then writing. Usually 1–3 minutes. ${window.HOSTED ? "Keep this page open until it finishes." : "You can close this; it keeps going."}</span></div>` :
       t.ok === false ? `<div><b>That didn't work</b><br><span class="muted">${esc(t.message)}</span></div><button class="btn accent" data-tailor="${a.id}">${icon("spark")}Try again</button>` :
       `<div><b>No tailored documents yet</b></div><button class="btn accent" data-tailor="${a.id}">${icon("spark")}Tailor CV & cover letter</button>`}</div>`;
     return;
@@ -398,7 +406,7 @@ function renderStudio() {
   const clWords = (CL.paragraphs || []).reduce((n, p) => n + words(p), 0);
   $("studio").innerHTML = head + `<div class="st-body">
     <div class="st-prev"><div class="seg"><button class="${S.studioView === "cv" ? "on" : ""}" data-view="cv">CV</button><button class="${S.studioView === "cl" ? "on" : ""}" data-view="cl">Cover letter</button></div>
-      <iframe id="prev" src="/api/tailor/${a.id}/${S.studioView}.html?t=${stamp}" title="Preview"></iframe></div>
+      <iframe id="prev" ${window.HOSTED ? `srcdoc="${esc(HOSTED.preview(S.studioView, D))}"` : `src="/api/tailor/${a.id}/${S.studioView}.html?t=${stamp}"`} title="Preview"></iframe></div>
     <div class="st-side">
       ${M.warnings?.length ? `<div class="d-sec"><h3>Check these</h3><div class="warnbox"><ul>${M.warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul></div></div>` : ""}
       ${M.render?.overflow ? `<div class="d-sec"><div class="warnbox">The CV is still slightly over one page at 90% size. Trim a bullet below.</div></div>` : ""}
@@ -427,6 +435,127 @@ async function saveStudio() {
   S.studioData = null; poll(); renderStudio();
 }
 
+/* ================= INTERVIEW PRACTICE ================= */
+const QT = { motivation: "Motivation", competency: "Competency", technical: "Technical", commercial: "Commercial awareness" };
+const SCORE_LABEL = { answer: "Answered the question", evidence: "Evidence", structure: "Structure", fit: "Fit for the role" };
+const PREP = 30;                                   // seconds to think, as in most video interviews
+const avg = f => { const v = Object.values(f.scores); return v.reduce((a, b) => a + b, 0) / v.length; };
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+const P = { id: null, data: null, q: null, phase: "idle", start: 0, seconds: 0, draft: "", spoken: false, redo: false, rec: null, drafts: {} };   // drafts: unsent answers by "app:question"
+let prTimer;
+const attemptsFor = q => P.data.attempts.filter(a => a.q === q);
+const lastScore = q => { const a = attemptsFor(q).filter(a => a.feedback).pop(); return a ? avg(a.feedback) : null; };
+function nextQuestion() {                          // unanswered first, then the weakest answer
+  const qs = P.data.questions;
+  return (qs.find(q => !attemptsFor(q.id).length) || [...qs].sort((a, b) => (lastScore(a.id) ?? 0) - (lastScore(b.id) ?? 0))[0])?.id;
+}
+const keepDraft = () => { if (P.q) P.drafts[`${P.id}:${P.q}`] = P.draft; };
+function pickQuestion(id) {
+  stopAnswer(); keepDraft();
+  const draft = P.drafts[`${P.id}:${id}`] || "";
+  Object.assign(P, { q: id, phase: "idle", seconds: 0, draft, spoken: false, redo: !!draft }); renderPractice();
+}
+async function openPractice(id) {
+  closeDrawer(); Object.assign(P, { id, data: null, q: null, draft: "", phase: "idle" });
+  $("practice").classList.add("on"); document.body.style.overflow = "hidden";
+  renderPractice(); await loadPractice();
+}
+async function loadPractice() {
+  P.data = await api(`/api/practice/${P.id}`);
+  if (!P.data.questions.some(q => q.id === P.q)) return pickQuestion(nextQuestion());
+  if (!P.draft && P.phase === "idle") renderPractice();       // never redraw under someone who is typing
+}
+function closePractice() { stopAnswer(); keepDraft(); P.id = P.q = null; $("practice").classList.remove("on"); document.body.style.overflow = ""; }
+function stopAnswer() {
+  clearInterval(prTimer);
+  if (P.phase === "answer") P.seconds = Math.round((Date.now() - P.start) / 1000);
+  if (P.rec) { const r = P.rec; P.rec = null; r.stop(); }
+}
+function startPrep() { P.phase = "prep"; P.start = Date.now(); clearInterval(prTimer); prTimer = setInterval(tick, 250); renderPractice(); }
+function startAnswer() { P.phase = "answer"; P.start = Date.now(); clearInterval(prTimer); prTimer = setInterval(tick, 250); renderPractice(); $("prText")?.focus(); }
+function tick() {
+  const s = Math.floor((Date.now() - P.start) / 1000), el = $("prClock"); if (!el) return;
+  if (P.phase === "prep") { if (s >= PREP) return startAnswer(); el.textContent = mmss(PREP - s); return; }
+  const limit = P.data.questions.find(q => q.id === P.q).seconds;
+  el.textContent = `${mmss(s)} / ${mmss(limit)}`; el.classList.toggle("due", s > limit);
+}
+function toggleMic() {
+  if (P.rec) { const r = P.rec; P.rec = null; r.stop(); return renderPractice(); }
+  const r = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+  Object.assign(r, { lang: "en-GB", continuous: true, interimResults: false });
+  r.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) P.draft = `${P.draft} ${e.results[i][0].transcript}`.trim();
+    P.spoken = true; if ($("prText")) $("prText").value = P.draft;
+  };
+  r.onerror = e => { if (e.error !== "no-speech") { P.rec = null; toast(e.error === "not-allowed" ? "Microphone blocked. Allow it in your browser, or type instead." : `Voice stopped (${e.error}). You can type instead.`); renderPractice(); } };
+  r.onend = () => { if (P.rec === r) r.start(); };   // the browser stops after a pause: keep listening until told otherwise
+  P.rec = r; r.start();
+  if (P.phase !== "answer") startAnswer(); else renderPractice();
+}
+async function sendAnswer() {
+  stopAnswer(); P.phase = "idle";
+  await api(`/api/practice/${P.id}/answer`, { q: P.q, answer: P.draft, seconds: P.seconds, spoken: P.spoken }).catch(e => { renderPractice(); throw e; });
+  delete P.drafts[`${P.id}:${P.q}`];
+  Object.assign(P, { draft: "", redo: false, seconds: 0, spoken: false });
+  await poll(); await loadPractice();
+}
+function feedbackHTML(a) {
+  const f = a.feedback;
+  const chips = [`${a.words} words`, a.seconds ? mmss(a.seconds) : "", a.wpm ? `${a.wpm} words a minute${a.wpm > 170 ? " (fast)" : a.wpm < 110 ? " (slow)" : ""}` : "", a.fillers ? `${a.fillers} filler word${a.fillers > 1 ? "s" : ""}` : ""].filter(Boolean);
+  return `<div class="pr-fb"><div class="verdict"><b>${avg(f).toFixed(1)} / 5.</b> ${esc(f.verdict)}</div>
+    <div class="pr-scores">${Object.entries(f.scores).map(([k, v]) => `<div><span>${SCORE_LABEL[k]}</span><div class="lv-bar"><i style="width:${v * 20}%"></i></div><b>${v}</b></div>`).join("")}</div>
+    <p class="muted small">${chips.join(" · ")}</p>
+    ${f.check_mine?.length ? `<div class="warnbox">You said ${f.check_mine.map(n => `<b>${esc(n)}</b>`).join(", ")}, which isn't in your CV. Be sure you can back it up.</div>` : ""}
+    ${f.good.length ? `<h3>Keep</h3><ul>${f.good.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    ${f.fix.length ? `<h3>Fix</h3><ul>${f.fix.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    <details><summary><h3>A stronger version ${icon("chev")}</h3></summary><p class="pr-strong">${esc(f.stronger)}</p>
+      ${f.check_stronger?.length ? `<div class="warnbox">Contains ${f.check_stronger.map(n => `<b>${esc(n)}</b>`).join(", ")}, which isn't in your answer or CV. Don't use it unless it's true.</div>` : ""}</details>
+    ${f.follow_up ? `<h3>They might ask next</h3><p>${esc(f.follow_up)}</p>` : ""}
+    <details><summary><h3>What you said ${icon("chev")}</h3></summary><p class="t2">${esc(a.answer)}</p></details></div>`;
+}
+function renderPractice() {
+  const a = appById(P.id); if (!a) return closePractice();
+  const t = S.tasks[`practice:${a.id}`] || {}, D = P.data, qs = D?.questions || [];
+  const scored = qs.map(q => lastScore(q.id)).filter(s => s !== null);
+  const head = `<div class="st-head"><button class="icon-btn" data-act="closePractice" title="Back (Esc)">${icon("x")}</button>${av(a.company)}
+    <div class="main"><b>${esc(a.company)}</b> <span class="t2">Interview practice</span></div>
+    ${qs.length && !t.running ? `<button class="btn sm" data-act="moreQuestions">${icon("plus")}8 more questions</button>` : ""}</div>`;
+  const failed = t.ok === false ? `<div class="warnbox">That didn't work: ${esc(t.message)}</div>` : "";
+  if (!D || (!qs.length)) {
+    $("practice").innerHTML = head + `<div class="wait">${!D ? `<span class="spin"></span>` : t.running ? `<span class="spin"></span><div><b>${esc(t.progress || "Working…")}</b><br><span class="muted small">Usually under a minute.</span></div>` :
+      `<div><b>Practise for this interview</b><p class="t2" style="max-width:440px">Eight questions written from the posting and your CV. Answer out loud or by typing, get scored honestly, then try again. Your weakest areas come up more often.</p>
+        <p class="muted small">For practice only. Many employers ban AI help in live interviews and tests.</p></div>${failed}<button class="btn accent" data-act="moreQuestions">${icon("spark")}Write my questions</button>`}</div>`;
+    return;
+  }
+  const q = qs.find(x => x.id === P.q), tries = attemptsFor(q.id), last = tries[tries.length - 1];
+  const showing = last && !P.redo, waiting = last && !last.feedback;
+  const canSpeak = "SpeechRecognition" in window || "webkitSpeechRecognition" in window;
+  const limit = mmss(q.seconds);
+  let body;
+  if (showing && waiting) body = t.running ? `<div class="wait"><span class="spin"></span><div>${esc(t.progress || "Reading your answer…")}</div></div>` :
+    `${failed}<p class="t2">Your answer is saved but has no feedback yet.</p><button class="btn accent" data-act="retryFeedback">${icon("refresh")}Get feedback</button>`;
+  else if (showing) body = `${feedbackHTML(last)}<div class="pr-acts"><button class="btn accent" data-act="nextQ">Next question</button><button class="btn" data-act="redoQ">${icon("refresh")}Try again</button></div>`;
+  else if (P.phase === "prep") body = `<div class="pr-prep"><span class="muted">Think it through</span><b id="prClock">${mmss(PREP)}</b><button class="btn accent" data-act="startAnswer">Start answering</button></div>`;
+  else body = `<div class="pr-bar">${P.phase === "answer" ? `<b id="prClock">0:00 / ${limit}</b>` : `<button class="btn" data-act="startPrep">${icon("clock")}Timed: ${PREP}s to think, ${limit} to answer</button>`}
+      <span class="grow"></span>${canSpeak ? `<button class="btn ${P.rec ? "accent" : ""}" data-act="mic" aria-pressed="${!!P.rec}">${icon("mic")}${P.rec ? "Listening… press to stop" : "Speak"}</button>` : ""}</div>
+    <textarea class="inp" id="prText" rows="9" aria-label="Your answer" placeholder="${canSpeak ? "Speak or type your answer…" : "Type your answer as you would say it…"}">${esc(P.draft)}</textarea>
+    ${canSpeak ? `<p class="muted small">Speaking uses your browser's speech recognition. In Chrome that sends the audio to Google; type instead if you'd rather not.</p>` : ""}
+    <div class="pr-acts"><button class="btn primary" data-act="sendAnswer" ${t.running ? "disabled" : ""}>Get feedback</button>${last ? `<button class="btn ghost" data-act="cancelRedo">Back to feedback</button>` : ""}</div>`;
+  const weak = Object.entries(D.weak || {}).sort((x, y) => x[1] - y[1]);
+  $("practice").innerHTML = head + `<div class="st-body"><div class="pr-main"><div class="pr-q"><span class="tag">${QT[q.type]}</span>${tries.length ? `<span class="muted small">Attempt ${tries.length + (showing ? 0 : 1)}</span>` : ""}
+      <h1>${esc(q.question)}</h1>
+      ${showing ? `<p class="muted small">A strong answer covers: ${q.covers.map(esc).join(" · ")}</p>` : ""}</div>${body}</div>
+    <div class="st-side"><div class="d-sec"><h3>Progress <span class="wc">${scored.length} of ${qs.length} answered</span></h3>
+        ${scored.length ? `<p class="pr-avg"><b>${(scored.reduce((x, y) => x + y, 0) / scored.length).toFixed(1)}</b> <span class="muted">average out of 5</span></p>` : `<p class="muted small">Your scores appear here.</p>`}
+        ${t.running && !waiting ? `<p class="t2 small"><span class="spin" style="display:inline-block;vertical-align:-2px"></span> ${esc(t.progress || "Working…")}</p>` : ""}
+        ${D.posting_read ? "" : `<p class="muted small">The posting couldn't be read, so these questions are based on the role title and your CV.</p>`}</div>
+      ${weak.length ? `<div class="d-sec"><h3>Across all your practice</h3><div class="pr-scores">${weak.map(([k, v]) => `<div><span>${QT[k]}</span><div class="lv-bar"><i style="width:${v * 20}%"></i></div><b>${v}</b></div>`).join("")}</div></div>` : ""}
+      <div class="d-sec"><h3>Questions</h3>${qs.map(x => { const s = lastScore(x.id);
+        return `<button class="pr-item ${x.id === q.id ? "on" : ""}" data-pq="${x.id}" ${x.id === q.id ? 'aria-current="true"' : ""}><span class="pr-s ${s === null ? "" : s >= 3.75 ? "good" : s >= 2.5 ? "warn" : "danger"}">${s === null ? "–" : s.toFixed(1)}</span><span>${esc(x.question)}</span></button>`; }).join("")}</div></div></div>`;
+  if (P.phase !== "idle") tick();
+}
+$("practice").addEventListener("input", e => { if (e.target.id === "prText") P.draft = e.target.value; });
+
 /* ================= modals ================= */
 function modal(html, onSubmit) {
   $("modalBox").innerHTML = html; $("modal").classList.add("on");
@@ -434,22 +563,23 @@ function modal(html, onSubmit) {
   f?.querySelector("input")?.focus();
   f?.addEventListener("submit", async e => { e.preventDefault(); try { await onSubmit(Object.fromEntries(new FormData(f))); closeModal(); } catch (err) { toast(err.message); } });
 }
-function closeModal() { $("modal").classList.remove("on"); }
+function closeModal() { $("modal").classList.remove("on"); $("modalBox").innerHTML = ""; }
 function addAppModal() {
   modal(`<form><h2>Add application</h2><p class="sub small">Log something you applied to outside the Jobs tab.</p>
     <div class="fields"><label class="full">Company<input type="text" name="company" required></label><label class="full">Role<input type="text" name="role"></label>
       <label>Stage<select class="sel" name="stage">${STAGES.map(s => `<option ${s === "Applied" ? "selected" : ""}>${s}</option>`).join("")}</select></label>
-      <label>Applied on<input type="date" name="applied" value="${new Date().toISOString().slice(0, 10)}"></label>
+      <label>Applied on<input type="date" name="applied" value="${new Date().toLocaleDateString("en-CA")}"></label>
       <label class="full">Posting link<input type="url" name="link" placeholder="https://…"></label></div>
     <div class="acts"><button type="button" class="btn ghost" data-act="closeModal">Cancel</button><button class="btn primary">Add</button></div></form>`,
     async v => { const a = await api("/api/applications/new", v); await loadApps(); toast(`Added ${a.company}`, { label: "Open", fn: () => openDrawer(a.id) }); });
 }
 function tailorModal() {
-  modal(`<form><h2>Tailor for a role</h2><p class="sub small">Paste the posting link. Claude reads it, researches the firm and writes a one-page CV and cover letter from your real experience.</p>
+  modal(`<form><h2>Tailor for a role</h2><p class="sub small">Paste the posting link or its text. Claude reads it, researches the firm and writes a one-page CV and cover letter from your real experience.</p>
     <div class="fields"><label class="full">Company<input type="text" name="company" required></label><label class="full">Role<input type="text" name="role" required></label>
-      <label class="full">Posting link<input type="url" name="link" placeholder="https://…" required></label></div>
+      <label class="full">Posting link<input type="url" name="link" placeholder="https://…"></label>
+      <label class="full">Posting text<textarea class="inp" name="posting" rows="5" placeholder="Best results: paste the whole job description"></textarea></label></div>
     <div class="acts"><button type="button" class="btn ghost" data-act="closeModal">Cancel</button><button class="btn accent">${icon("spark")}Tailor</button></div></form>`,
-    async v => { const a = await api("/api/applications/new", { ...v, stage: "Saved", status: "Tailoring documents" }); await api(`/api/tailor/${a.id}`, {}); await loadApps(); poll(); openStudio(a.id); });
+    async v => { if (!v.link && !v.posting.trim()) throw new Error("Add the posting link or its text"); const a = await api("/api/applications/new", { ...v, stage: "Saved", status: "Tailoring documents" }); await api(`/api/tailor/${a.id}`, {}); await loadApps(); poll(); openStudio(a.id); });
 }
 function confirmModal(text, okLabel, fn) {
   modal(`<form><h2>${esc(text)}</h2><p class="sub small">This can't be undone.</p><div class="acts"><button type="button" class="btn ghost" data-act="closeModal">Cancel</button>
@@ -504,13 +634,19 @@ async function poll() {
   const prev = S.tasks;
   try { S.tasks = await api("/api/tasks"); } catch { pollTimer = setTimeout(poll, 8000); return; }
   const running = Object.entries(S.tasks).filter(([, t]) => t.running);
-  const label = { feed: "Updating jobs", gmail: "Reading Gmail", morning: "Searching" };
+  const label = { feed: "Updating jobs", gmail: "Reading Gmail", morning: "Searching", cv: "Reading your CV" };
   $("taskPill").classList.toggle("show", running.length > 0);
-  $("taskPill").innerHTML = running.length ? `<span class="spin"></span>${running.map(([k, t]) => k.startsWith("tailor:") ? `Tailoring ${esc(appById(k.slice(7))?.company || "")}` : label[k]).join(" · ")}` : "";
+  $("taskPill").innerHTML = running.length ? `<span class="spin"></span>${running.map(([k, t]) => k.startsWith("tailor:") ? `Tailoring ${esc(appById(k.slice(7))?.company || "")}` : k.startsWith("practice:") ? "Interview practice" : label[k]).join(" · ")}` : "";
   for (const [k, t] of Object.entries(S.tasks)) {
     if (!(prev[k]?.running && !t.running)) continue;
     if (k === "feed") { await loadJobs(); toast(t.ok ? "Jobs updated" : `Job update failed: ${t.message}`); }
     else if (k === "gmail") { await loadGmail(); toast(t.ok ? `Gmail checked: ${t.message}` : `Gmail check failed: ${t.message}`); }
+    else if (k === "morning") toast(t.ok ? "Search finished" : `Search failed: ${t.message}`);
+    else if (k.startsWith("practice:")) {
+      const id = k.slice(9);
+      if (P.id === id) await loadPractice();
+      else toast(t.ok ? `${appById(id)?.company || "Practice"}: ${t.message}` : `Interview practice failed: ${t.message}`, t.ok ? { label: "Open", fn: () => openPractice(id) } : null);
+    }
     else if (k.startsWith("tailor:")) {
       const id = k.slice(7), a = appById(id);
       await loadApps();
@@ -525,15 +661,21 @@ async function poll() {
     renderJobs(); renderApps(); renderDocs();
     if (S.tab === "home") renderHome();
     if (S.drawerId) { const ae = document.activeElement; if (!ae || !$("drawer").contains(ae) || ae.tagName === "BUTTON") renderDrawer(); }
+    if (P.id && P.phase === "idle" && !P.draft) renderPractice();
     if (S.studioId && (running.some(([k]) => k === `tailor:${S.studioId}`) || !S.studioData)) renderStudio();
   }
   if (running.some(([k]) => ["feed", "gmail", "morning"].includes(k)) && !LIVE.p.running) livePoll();
   pollTimer = setTimeout(poll, running.length ? 2500 : 12000);
 }
 
+async function startTask(url) {
+  if (!(await api(url, {})).started) toast("A search is already running");
+  poll();
+}
+
 /* ================= events ================= */
 document.addEventListener("click", async e => {
-  const el = e.target.closest("[data-tab],[data-go],[data-jf],[data-af],[data-group],[data-save],[data-tailorjob],[data-dismiss],[data-open],[data-studio],[data-tailor],[data-stage],[data-gm],[data-act],[data-view],[data-todo],[data-job]");
+  const el = e.target.closest("[data-tab],[data-go],[data-jf],[data-af],[data-group],[data-save],[data-tailorjob],[data-dismiss],[data-open],[data-studio],[data-tailor],[data-practice],[data-pq],[data-stage],[data-gm],[data-act],[data-view],[data-todo],[data-job]");
   if (!el) return;
   const d = el.dataset;
   try {
@@ -554,6 +696,8 @@ document.addEventListener("click", async e => {
     }
     if (d.open) { e.stopPropagation(); return openDrawer(d.open); }
     if (d.studio) return openStudio(d.studio);
+    if (d.practice) return await openPractice(d.practice);
+    if (d.pq) return pickQuestion(d.pq);
     if (d.job) { if (e.target.closest("a")) return; S.openJobs.has(d.job) ? S.openJobs.delete(d.job) : S.openJobs.add(d.job); return renderJobs(); }
     if (d.tailor) { await api(`/api/tailor/${d.tailor}`, {}); if (S.studioId !== d.tailor) openStudio(d.tailor); else { S.studioData = null; } return poll(); }
     if (d.stage) return patchApp(S.drawerId, { stage: d.stage, status: appById(S.drawerId).status });
@@ -561,25 +705,36 @@ document.addEventListener("click", async e => {
     if (d.gm) {
       const i = +d.i;
       if (d.gm === "toggle") { store.set("reviewOpen", !store.get("reviewOpen", true)); return renderReview(); }
-      if (d.gm === "apply") { await applyUpdate(i); return toast("Updated"); }
-      if (d.gm === "ignore") return resolveGmail("updates", i);
-      if (d.gm === "skip") return resolveGmail("new", i);
-      if (d.gm === "add") { const x = S.gmail.new[i]; await api("/api/applications/new", { ...x, status: x.status }); await resolveGmail("new", i); await loadApps(); return toast(`Added ${x.company}`); }
-      if (d.gm === "applyAll") { let n = 0; while ((S.gmail.updates || []).some(u => appById(u.id))) { const i2 = S.gmail.updates.findIndex(u => appById(u.id)); await applyUpdate(i2); n++; } return toast(`Applied ${n} updates`); }
+      if (d.gm === "apply") { await applyUpdate(updates()[i]); return toast("Updated"); }
+      if (d.gm === "ignore") return resolveGmail("updates", updates()[i]);
+      if (d.gm === "skip") return resolveGmail("new", S.gmail.new[i]);
+      if (d.gm === "done") return resolveGmail("actions", S.gmail.actions[i]);
+      if (d.gm === "add") { const x = S.gmail.new[i]; await api("/api/applications/new", x); await resolveGmail("new", x); await loadApps(); return toast(`Added ${x.company}`); }
+      if (d.gm === "applyAll") { let n = 0; for (const u of updates()) { await applyUpdate(u); n++; } return toast(`Applied ${n} updates`); }
     }
     const act = d.act;
-    if (act === "updateJobs") { await api("/api/jobs/update", {}); return poll(); }
+    if (act === "updateJobs") return startTask("/api/jobs/update");
     if (act === "closeDrawer") return closeDrawer();
     if (act === "closeStudio") return closeStudio();
+    if (act === "closePractice") return closePractice();
+    if (act === "moreQuestions") { await api(`/api/practice/${P.id}`, {}); await poll(); return await loadPractice(); }
+    if (act === "retryFeedback") { await api(`/api/practice/${P.id}/feedback`, {}); await poll(); return await loadPractice(); }
+    if (act === "startPrep") return startPrep();
+    if (act === "startAnswer") return startAnswer();
+    if (act === "mic") return toggleMic();
+    if (act === "sendAnswer") return await sendAnswer();
+    if (act === "nextQ") return pickQuestion(nextQuestion());
+    if (act === "redoQ") { P.redo = true; return renderPractice(); }
+    if (act === "cancelRedo") { stopAnswer(); Object.assign(P, { redo: false, phase: "idle", draft: "" }); return renderPractice(); }
     if (act === "closeModal") return closeModal();
     if (act === "saveStudio") return saveStudio();
     if (act === "deleteApp") { const a = appById(S.drawerId); return confirmModal(`Delete ${a.company}?`, "Delete", async () => { await api(`/api/applications/${a.id}/delete`, {}); closeDrawer(); await loadApps(); toast(`Deleted ${a.company}`); }); }
   } catch (err) { toast(err.message); }
 });
 $("tabs").addEventListener("click", e => { const b = e.target.closest("[data-tab]"); if (b) showTab(b.dataset.tab); });
-$("updateJobs").onclick = async () => { await api("/api/jobs/update", {}); poll(); };
-$("checkGmail").onclick = async () => { await api("/api/gmail/check", {}); poll(); };
-$("runSearch").onclick = async () => { LIVE.seen.clear(); await api("/api/search/run", {}); poll(); setTimeout(livePoll, 800); };
+$("updateJobs").onclick = () => startTask("/api/jobs/update");
+$("checkGmail").onclick = () => startTask("/api/gmail/check");
+$("runSearch").onclick = async () => { LIVE.seen.clear(); await startTask("/api/search/run"); setTimeout(livePoll, 800); };
 $("taskPill").onclick = () => showTab("live");
 $("addApp").onclick = addAppModal;
 $("newTailor").onclick = tailorModal;
@@ -595,7 +750,7 @@ $("drawer").addEventListener("change", e => { const f = e.target.dataset.field; 
 $("drawer").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("input[data-field]")) e.target.blur(); });
 document.addEventListener("keydown", e => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
-  if (e.key === "Escape") { if ($("modal").classList.contains("on")) return closeModal(); if (S.studioId) return closeStudio(); if (S.drawerId) return closeDrawer(); if (typing) document.activeElement.blur(); }
+  if (e.key === "Escape") { if ($("modal").classList.contains("on")) return closeModal(); if (S.studioId) return closeStudio(); if (P.id) return closePractice(); if (S.drawerId) return closeDrawer(); if (typing) document.activeElement.blur(); }
   if (typing || e.metaKey || e.ctrlKey) return;
   if (e.key === "/") { e.preventDefault(); (S.tab === "apps" ? $("aq") : (showTab("jobs"), $("jq"))).focus(); }
   if (e.key === "Enter" && document.activeElement?.dataset.open) openDrawer(document.activeElement.dataset.open);
@@ -609,4 +764,4 @@ applyTheme();
 showTab(location.hash.slice(1) || "home");
 $("jsort").value = S.jsort;
 api("/api/settings").then(me => { S.me = me; }).catch(() => {})
-  .then(() => Promise.all([loadJobs(), loadApps()])).then(loadGmail).then(poll).then(livePoll).catch(err => toast(err.message));
+  .then(loadAll).then(poll).then(livePoll).catch(err => toast(err.message));

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from datetime import date, datetime
 from pathlib import Path
 
@@ -22,9 +23,11 @@ DATA_DIR = U.DATA
 APPS = DATA_DIR / "applications.json"
 OUT = DATA_DIR / "gmail_suggestions.json"
 DAYS = 7
+TIMEOUT = 1200              # seconds before a stuck check is stopped
 
 READ = ["mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__get_thread", "mcp__claude_ai_Gmail__get_message"]
-BLOCKED = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Task"] + [
+# denied by name too: this beats an "always allow" rule in your own Claude settings
+BLOCKED = [
     f"mcp__claude_ai_Gmail__{t}" for t in (
         "send_message", "reply", "forward", "create_draft", "update_draft", "delete_draft", "trash_message", "trash_thread",
         "mark_message_spam", "mark_thread_spam", "label_message", "label_thread", "unlabel_message", "unlabel_thread",
@@ -97,7 +100,7 @@ def check(log=print):
     progress.start("gmail", ["gmail"])
     progress.stage("gmail", detail=f"last {DAYS} days, read-only")
     try:
-        parsed = _run(claude, slim, old, pending)
+        parsed = _run(claude, slim, pending)
     except Exception as e:
         progress.finish(False, f"Gmail check failed: {str(e)[:120]}")
         raise
@@ -111,16 +114,19 @@ def check(log=print):
     return msg
 
 
-def _run(claude, slim, old, pending):
+def _run(claude, slim, pending):
     """Runs Claude with streamed output so the Live view can show each search and email as it happens."""
     cmd = [claude, "-p", PROMPT.format(name=U.name(), apps=json.dumps(slim, ensure_ascii=False), pending=json.dumps(pending, ensure_ascii=False),
                                        today=date.today().isoformat(), days=DAYS),
            "--model", model(), "--output-format", "stream-json", "--verbose", "--max-turns", "30",
-           "--allowedTools", ",".join(READ), "--disallowedTools", ",".join(BLOCKED)]
+           # emails are untrusted: no built-in tools at all, and dontAsk refuses other connectors
+           "--tools", "", "--allowedTools", ",".join(READ), "--disallowedTools", ",".join(BLOCKED), "--permission-mode", "dontAsk"]
     errf = tempfile.TemporaryFile("w+")            # a file, not a pipe: a full stderr pipe could stall the run
     p = subprocess.Popen(cmd, cwd=DATA_DIR, stdout=subprocess.PIPE, stderr=errf, text=True)
     result, err = "", ""
     progress.count(searches=0, emails=0)
+    timer = threading.Timer(TIMEOUT, p.kill)       # killing it ends the read loop below
+    timer.start()
     try:
         for line in p.stdout:
             try:
@@ -137,9 +143,10 @@ def _run(claude, slim, old, pending):
                         progress.bump("searches", current="Searching: " + str(c.get("input", {}).get("query", ""))[:90])
                     else:
                         progress.bump("emails", current="Reading an email thread")
-        p.wait(timeout=1200)
-    except subprocess.TimeoutExpired:
-        p.kill()
+        p.wait()
+    finally:
+        timer.cancel()
+    if p.returncode == -9 and not result:
         raise RuntimeError("Gmail check timed out")
     if p.returncode and not result:
         errf.seek(0)
@@ -147,9 +154,9 @@ def _run(claude, slim, old, pending):
     m = re.search(r"\{.*\}", result, re.S)
     if not m:
         raise RuntimeError("Could not read the Gmail result.")
-    parsed = merge(old, json.loads(m.group(0)))
+    parsed = merge(_read(OUT, {}), json.loads(m.group(0)))   # re-read: the user may have handled some meanwhile
     parsed["checked"] = datetime.now().isoformat(timespec="seconds")
-    OUT.write_text(json.dumps(parsed, ensure_ascii=False, indent=1))
+    U.write_json(OUT, parsed)
     return parsed
 
 

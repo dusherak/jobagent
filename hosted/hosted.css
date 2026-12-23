@@ -1,0 +1,7 @@
+/* What only makes sense on your own Mac */
+#tabs [data-tab="live"], #themeBtn, #drop { display: none; }
+#hostNote { max-width: 1080px; margin: 16px auto 0; padding: 0 20px; }
+#hostNote > div { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--accent-soft); }
+#hostNote span { flex: 1 1 260px; }
+#modalBox textarea { width: 100%; resize: vertical; }
+@media (max-width: 560px) { input, select, textarea { font-size: 16px !important; } }   /* smaller text makes iPhones zoom in */
