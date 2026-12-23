@@ -60,6 +60,14 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(details.verdict(rule, {"level": "experienced", "fit": "check"})[1], "not_eligible")
         self.assertEqual(details.verdict(rule, {"level": "entry", "fit": "not_eligible"})[1], "not_eligible")
 
+    def test_no_sponsorship_only_matters_to_people_who_need_it(self):
+        rule = details.rules("Graduate Analyst", "We are unable to sponsor visas.")
+        self.assertEqual(rule[0]["key"], "no_sponsorship")
+        says_no = {"visa": "no_sponsorship", "fit": "eligible"}
+        for needs in ({}, {"needs_sponsorship": True}, {"needs_sponsorship": None}, {"needs_sponsorship": "false"}):
+            self.assertEqual(details.verdict(rule, {**says_no, **needs})[1], "not_eligible", needs)
+        self.assertEqual(details.verdict(rule, {**says_no, "needs_sponsorship": False})[:2], ([], "eligible"))
+
 
 class EnrichTests(unittest.TestCase):
     JOB = {"id": "a", "company": "Acme", "title": "Graduate Analyst", "location": "London", "url": "https://x/1"}
@@ -83,6 +91,22 @@ class EnrichTests(unittest.TestCase):
         details.CACHE.write_text(json.dumps(cache))
         ai = mock.Mock(return_value={"a": {"id": "a", "fit": "eligible", "interest": "yes"}})
         self.assertEqual(self.enrich("Now readable.", ai)["fit"], "eligible")
+
+    def test_scores_are_kept_in_range_and_old_reads_are_scored_once(self):
+        self.assertEqual([details.score({"score": s}) for s in (72, 140, -3, "high", None)], [72, 100, 0, None, None])
+        details.CACHE.write_text(json.dumps({"a": {"text": "x", "fetched": "2026-01-01", "ai": {"id": "a", "interest": "yes"}}}))
+        ai = mock.Mock(return_value={"a": {"id": "a", "fit": "eligible", "score": 81}})
+        self.assertEqual(self.enrich("", ai)["score"], 81)
+        self.enrich("", ai)
+        self.assertEqual(ai.call_count, 1)
+
+    def test_screening_sees_the_cv_but_not_the_contact_details(self):
+        cv = {"name": "Jo", "contact": "jo@x.org", "address": ["1 Road"], "skills": ["Bloomberg"]}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(U, "CV_DIR", Path(d)), mock.patch.object(U, "ask", return_value=[]) as ask:
+            U.write_json(U.CV_DIR / "master.json", cv)
+            details.ai_batch([{**self.JOB, "text": "t"}])
+        self.assertIn("Bloomberg", ask.call_args[0][0])
+        self.assertNotIn("jo@x.org", ask.call_args[0][0])
 
     def test_unknown_id_from_ai_is_ignored(self):
         details.CACHE.write_text(json.dumps({"old": {"text": "x", "fetched": "2026-01-01"}}))

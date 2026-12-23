@@ -122,6 +122,11 @@ def ask(prompt, job, timeout=420, tools="", turns=1):
     return find_json(json.loads(r.stdout).get("result", ""))
 
 
+def cv_facts(cv):
+    """The CV without name, contact details or address, for prompts that don't need them."""
+    return {k: v for k, v in (cv or {}).items() if k not in ("name", "contact", "address", "_note")}
+
+
 def profile():
     return PROFILE.read_text() if PROFILE.exists() else ""
 

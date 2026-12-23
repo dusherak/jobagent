@@ -5,7 +5,7 @@ The same website as a private page on claude.ai, so it opens on your phone or an
 | | On your Mac | Hosted |
 |---|---|---|
 | Tracker, documents, interview practice | yes | yes |
-| Finding jobs | reads about 160 employer job boards | Claude searches the web, so expect fewer roles. Only search results are read, so it never says "eligible", only "check" |
+| Finding jobs | reads about 160 employer job boards | Claude plans up to five searches from your profile and runs them; press again for more. Only search results are read, so it never says "eligible", only "check" |
 | Job posting | reads the link | paste the posting's text (a page can't open other sites) |
 | Gmail check | read-only | read-only, through your Gmail connector on claude.ai |
 | PDFs | Chrome | made in the page, with real selectable text |

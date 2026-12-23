@@ -35,6 +35,7 @@ def data():
     return {
         "prompts": {"research": tailor.RESEARCH, "tailor": tailor.PROMPT, "questions": practice.QUESTIONS, "feedback": practice.FEEDBACK,
                     "screen": details.AI_PROMPT, "gmail": gmail.PROMPT},
+        "dream": json.loads((U.DEFAULTS / "filters.json").read_text())["dream_firms"],
         "types": practice.TYPES, "scores": practice.SCORES, "fillers": practice.FILLERS, "gmailDays": gmail.DAYS,
         "profile": template("profile.md"), "master": json.loads(template("cv/master.json")), "advisor": template("cv/tailoring_prompt.md"),
         "cvCss": docs.CV_CSS, "clCss": docs.CL_CSS, "fontLink": docs.FONTS, "fit": docs.FIT,

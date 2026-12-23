@@ -51,7 +51,7 @@ Change which employers are read in `config/sources.json`, the title and location
 
 ## How it works
 - `jobfeed/feed.py`: reads public job-board APIs (Greenhouse, Lever, Ashby, Workday, Oracle, SmartRecruiters, Workable, Teamtailor, Eightfold, …) and broad boards. It keeps roles from the last 14 days that match your filters, and checks employers against the UK visa-sponsor register.
-- `jobfeed/details.py`: reads each full description. Fixed rules catch "no sponsorship", Master's required and years of experience; then Claude screens the posting against `profile.md`.
+- `jobfeed/details.py`: reads each full description. Fixed rules catch "no sponsorship", Master's required and years of experience; then Claude screens the posting against `profile.md`. Each role gets a match score out of 100, your best evidence from the CV and the biggest gap; jobs you save or dismiss guide later scores.
 - `jobfeed/discover.py`: weekly search for job boards of firms you care about.
 - `webapp/`: the local website (Jobs, Applications, Documents, Live tabs), the tailoring studio, interview practice and the read-only Gmail check.
 

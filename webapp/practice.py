@@ -87,8 +87,7 @@ def save(app_id, data):
 
 
 def _cv(app_id):
-    cv = U.read_json(U.PACKS / app_id / "cv.json") or U.read_json(U.CV_DIR / "master.json") or {}
-    return {k: v for k, v in cv.items() if k not in ("name", "contact", "address", "_note")}      # not needed here
+    return U.cv_facts(U.read_json(U.PACKS / app_id / "cv.json") or U.read_json(U.CV_DIR / "master.json"))
 
 
 def average(attempt):

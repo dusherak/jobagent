@@ -100,8 +100,8 @@ function renderHome() {
   S.apps.filter(a => a.stage === "Interview").forEach(a => todos.push({ ic: "check", c: "blue", t: `Practise: ${a.company} interview`, s: a.status || a.role, go: () => openPractice(a.id) }));
   S.apps.filter(a => a.stage === "Saved" && !a.deadline).slice(0, 3).forEach(a => todos.push({ ic: "bookmark", c: "", t: `Saved: ${a.company}`, s: a.role || "Decide and apply", go: () => openDrawer(a.id) }));
 
-  const top = jobs.filter(j => fitOK(j) && j.fit !== "check" && !j.app_id && !j.undated && (j.dream || j.tier === "grad") && days(j.date) <= 7)
-    .sort((a, b) => b.dream - a.dream || (b.date || "").localeCompare(a.date || "")).slice(0, 7);
+  const top = jobs.filter(j => fitOK(j) && !j.app_id && days(j.seen || j.date) <= 7 && (j.score != null ? j.score >= 60 : j.fit !== "check" && !j.undated && (j.dream || j.tier === "grad")))
+    .sort(byMatch).slice(0, 7);
 
   const counts = STAGES.map(s => [s, S.apps.filter(a => a.stage === s).length]).filter(([, n]) => n);
   const events = S.apps.flatMap(a => (a.history || []).map(h => ({ ...h, a }))).filter(h => h.at)
@@ -125,11 +125,11 @@ function renderHome() {
             `<div class="empty" style="padding:28px"><b>All clear</b>Nothing urgent right now.</div>`}
         </div>
         <div class="card"><div class="card-h"><h2>Fresh roles worth a look</h2><button class="btn ghost sm" data-go="jobs:All">All jobs</button></div>
-          ${top.length ? top.map(j => `<div class="mini">${av(j.company)}<div class="main"><div><b>${j.dream ? "★ " : ""}${esc(j.company)}</b> · ${esc(j.title)}</div>
-            <div>${esc(j.summary || `Posted ${ago(j.date)}`)}${j.deadline ? ` · closes ${fmt(j.deadline)}` : ""}</div></div>
+          ${top.length ? top.map(j => `<div class="mini">${av(j.company)}<div class="main"><div>${matchTag(j)}<b>${j.dream ? "★ " : ""}${esc(j.company)}</b> · ${esc(j.title)}</div>
+            <div>${esc(j.why || j.summary || `Posted ${ago(j.date)}`)}${j.deadline ? ` · closes ${fmt(j.deadline)}` : ""}</div></div>
             <a class="btn ghost sm" href="${link(j.url)}" target="_blank" rel="noopener" title="Open posting">${icon("ext")}</a>
             <button class="btn sm" data-save="${j.id}">${icon("bookmark")}Save</button></div>`).join("") :
-            `<div class="empty" style="padding:28px">No new graduate or dream-firm roles this week.</div>`}
+            `<div class="empty" style="padding:28px">No new strong matches this week.</div>`}
         </div>
       </div>
       <div>
@@ -139,7 +139,7 @@ function renderHome() {
         </div>
         <div class="card"><div class="card-h"><h2>Job feed</h2></div>
           <div class="card-b t2 small">${feed.running ? `<span class="spin" style="display:inline-block;vertical-align:-2px"></span> ${esc(feed.progress || "Updating…")}` :
-            S.jobs.updated ? `Last updated ${ago(S.jobs.updated)} at ${S.jobs.updated.slice(11, 16)} · ${S.jobs.jobs.length} roles in the last ${S.jobs.max_age_days} days` : "Not run yet."}
+            S.jobs.updated ? `Last updated ${ago(S.jobs.updated)} at ${S.jobs.updated.slice(11, 16)} · ${S.jobs.jobs.length} roles${S.jobs.max_age_days ? ` in the last ${S.jobs.max_age_days} days` : ""}` : "Not run yet."}
             <div style="margin-top:10px"><button class="btn sm" data-act="updateJobs" ${feed.running ? "disabled" : ""}>${icon("refresh")}Update now</button></div></div>
         </div>
         <div class="card"><div class="card-h"><h2>Recent activity</h2></div>
@@ -153,6 +153,10 @@ function renderHome() {
 
 /* ================= JOBS ================= */
 const fitOK = j => j.fit !== "not_eligible" && j.want !== "no";   // eligible AND a role the user would want
+/* best match first; a dream firm gets a small push, an unscored role sits in the middle */
+const rank = j => (j.score ?? 50) + (j.dream ? 10 : 0);
+const byMatch = (a, b) => rank(b) - rank(a) || a.undated - b.undated || (b.date || "").localeCompare(a.date || "");
+const matchTag = j => j.score == null ? "" : `<span class="tag ${j.score >= 70 ? "good" : ""}" title="How well the role fits your profile and CV, out of 100. Claude's estimate.">Match ${Number(j.score)}</span> `;
 const noSpon = j => (j.flags || []).some(f => f.key === "no_sponsorship");
 const JF = {
   All: j => fitOK(j), "Last 3 days": j => fitOK(j) && !j.undated && days(j.date) <= 3, "★ Dream": j => fitOK(j) && j.dream,
@@ -175,6 +179,7 @@ function jobDetails(j) {
       j.fit === "eligible" ? `<div class="verdict-line ok">${icon("check")}<span><b>Looks eligible.</b> ${esc(j.reason || "")}</span></div>` : ""}
     ${j.summary ? `<p class="jd-sum">${esc(j.summary)}</p>` : j.excerpt ? `<p class="jd-sum muted">${esc(j.excerpt)}…</p>` :
       `<p class="jd-sum muted">${j.has_details === false ? "Couldn't read this posting automatically. Open it to check." : "Details not read yet. Press Update jobs."}</p>`}
+    ${j.why ? `<p class="jd-sum"><b>Your best evidence:</b> ${esc(j.why)}</p>` : ""}${j.gap ? `<p class="jd-sum"><b>Biggest gap:</b> ${esc(j.gap)}</p>` : ""}
     ${(j.requirements || []).length ? `<ul class="jd-req">${j.requirements.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
     ${flags.length ? `<div class="jd-flags">${flags.map(f => `<div class="jd-flag ${f.hard ? "hard" : f.key === "sponsors" ? "good" : "soft"}">
       <b>${esc(f.label)}</b>${f.quote ? `<span>“${esc(f.quote)}”</span>` : ""}</div>`).join("")}</div>` : ""}
@@ -190,7 +195,7 @@ function renderJobs() {
   $("updateJobs").disabled = !!feed.running;
   $("updateJobs").innerHTML = feed.running ? `<span class="spin"></span>Updating…` : `${icon("refresh")}Update jobs`;
   $("jobsSub").textContent = feed.running ? (feed.progress || "Updating… (4–8 min). You can keep working.") :
-    S.jobs.updated ? `${esc(S.me.city)} roles posted in the last ${S.jobs.max_age_days} days · updated ${ago(S.jobs.updated)}, ${S.jobs.updated.slice(11, 16)}` : "Press Update jobs to fetch roles.";
+    S.jobs.updated ? `${esc(S.me.city)} roles ${S.jobs.max_age_days ? `posted in the last ${S.jobs.max_age_days} days` : "found on the web"} · updated ${ago(S.jobs.updated)}, ${S.jobs.updated.slice(11, 16)}` : "Press Update jobs to fetch roles.";
   const pool = S.jobs.jobs.filter(j => $("showDismissed").checked || !j.dismissed);
   $("jobSeg").innerHTML = Object.entries(JF).map(([k, f]) => `<button class="${k === S.jf ? "on" : ""}" data-jf="${k}">${k} <b>${pool.filter(f).length}</b></button>`).join("");
   const term = S.jq.toLowerCase();
@@ -198,7 +203,7 @@ function renderJobs() {
   let rows = pool.filter(JF[S.jf] || JF.All).filter(j => !term || matches(`${j.company} ${j.title} ${j.location}`, term));
   if (S.jsort === "new") rows.sort((a, b) => a.undated - b.undated || (b.date || "").localeCompare(a.date || ""));
   else if (S.jsort === "deadline") rows.sort((a, b) => (a.deadline || "9999").localeCompare(b.deadline || "9999"));
-  else rows.sort((a, b) => TR[a.tier] - TR[b.tier] || a.undated - b.undated || b.dream - a.dream || (b.date || "").localeCompare(a.date || ""));
+  else rows.sort((a, b) => TR[a.tier] - TR[b.tier] || byMatch(a, b));
   let html = "", last = null;
   for (const j of rows) {
     if (S.jsort === "rec" && S.jf !== "Not a fit" && j.tier !== last) { last = j.tier; html += `<div class="group-h" style="cursor:default">${TIER[j.tier]} <span class="count">${rows.filter(r => r.tier === j.tier).length}</span></div>`; }
@@ -206,7 +211,7 @@ function renderJobs() {
     const open = S.openJobs.has(j.id), hard = (j.flags || []).find(f => f.hard);
     html += `<div class="jobwrap ${open ? "open" : ""}"><div class="item ${j.dismissed ? "dim" : ""}" data-job="${j.id}" tabindex="0" aria-expanded="${open}">${av(j.company)}
       <div class="main"><div class="l1"><span class="co">${esc(j.company)}</span>${j.dream ? '<span class="tag star">★ Dream</span>' : ""}
-        ${j.ai ? '<span class="tag ai">AI</span>' : ""}${j.new && !j.undated ? '<span class="tag new">New</span>' : ""}
+        ${fitOK(j) ? matchTag(j) : ""}${j.ai ? '<span class="tag ai">AI</span>' : ""}${j.new && (!j.undated || j.source === "web") ? '<span class="tag new">New</span>' : ""}
         ${hard ? `<span class="tag danger">${esc(hard.label)}</span>` : j.fit === "not_eligible" ? `<span class="tag danger" title="${esc(j.reason)}">Not a fit</span>` : j.want === "no" ? `<span class="tag danger" title="${esc(j.want_reason || "")}">Not for you</span>` : (j.flags || []).some(f => !f.hard && f.key !== "sponsors") ? '<span class="tag warn">Check level</span>' : j.fit === "eligible" ? '<span class="tag good">Eligible</span>' : ""}</div>
         <a class="title" href="${link(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a>
         <div class="l3"><span>${j.undated ? "Date unknown" : `Posted ${ago(j.date)}${j.posted ? "" : "*"}`}</span>
@@ -222,7 +227,7 @@ function renderJobs() {
   $("jobList").innerHTML = html || `<div class="empty"><b>${S.jobs.jobs.length ? "Nothing matches" : "No jobs yet"}</b>${S.jobs.jobs.length ? "Try another filter or search." : "Press Update jobs."}</div>`;
   const nf = S.jobs.jobs.filter(j => !fitOK(j)).length;
   $("jobFoot").textContent = S.jobs.updated ? `${rows.length} shown · ${nf} hidden as not eligible or not your kind of role (see the "Not a fit" filter) · click a row for the full breakdown · * date first seen` +
-    (S.jobs.errors?.length ? ` · ${S.jobs.errors.length} source(s) failed last run` : "") : "";
+    (S.jobs.errors?.length ? ` · ${S.jobs.errors.length} source(s) failed last run` : "") + (S.jobs.searched ? ` · Searched for: ${S.jobs.searched.join("; ")}` : "") : "";
 }
 async function saveJob(id, tailorToo) {
   const j = S.jobs.jobs.find(x => x.id === id);

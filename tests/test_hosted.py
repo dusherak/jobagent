@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 for p in ("hosted", "webapp", "jobfeed", ""):
     sys.path.insert(0, str(ROOT / p))
 import build  # noqa: E402
+import details  # noqa: E402
 import docs  # noqa: E402
 import gmail  # noqa: E402
 import practice  # noqa: E402
@@ -67,6 +68,28 @@ class SameAsPython(unittest.TestCase):
     def test_a_web_result_is_never_called_eligible(self):
         self.assertEqual(self.js("h.verdict(a[0])", {"fit": "eligible"})[1], "check")
         self.assertEqual(self.js("h.verdict(a[0])", {"fit": "eligible", "visa": "no_sponsorship"})[1], "not_eligible")
+
+    def test_no_sponsorship_rule_matches_python(self):
+        for needs in ({}, {"needs_sponsorship": True}, {"needs_sponsorship": "false"}, {"needs_sponsorship": False}):
+            ai = {"visa": "no_sponsorship", "fit": "check", **needs}
+            self.assertEqual(self.js("h.verdict(a[0])", ai)[1], details.verdict([], ai)[1], needs)
+
+    def test_a_search_plan_never_names_the_person(self):
+        me = {"name": "Jo Lee", "master": {"sections": [{"entries": [{"org": "University of Bath"}]}]}}
+        plan = {"searches": ["2027 M&A analyst, London", "Jobs for Jo", "Graduates of the University of Bath", "call 07700900123", 7, "Credit analyst, Leeds"], "firms": ["Lazard", "UBS"], "skip": "ask jo@x.org"}
+        self.assertEqual(self.js("h.safePlan(a[0],a[1])", plan, me), {"searches": ["2027 M&A analyst, London", "Credit analyst, Leeds"], "firms": ["Lazard", "UBS"], "skip": ""})
+        self.assertIsNone(self.js("h.safePlan(a[0],a[1])", {"searches": ["Jo"]}, me))
+
+    def test_found_roles_are_counted_once_and_closed_ones_dropped(self):
+        job = lambda **k: {"company": "UBS", "title": "Analyst 2027", "url": "https://ubs.com/1", **k}
+        found = [job(url="https://uk.indeed.com/1"), job(title="analyst - 2027"), job(title="Closed", open="no"), job(title="Past", deadline="2026-12-01", url="https://ubs.com/3"),
+                 job(title="Known", url="https://ubs.com/4"), job(title="Bad link", url="javascript:x"), None]
+        self.assertEqual(self.js("h.newJobs(a[0],a[1],a[2])", found, [job(title="KNOWN", url="https://ubs.com/9")], "2026-12-23"), [job()])
+
+    def test_a_role_stays_until_it_closes(self):
+        for j, want in (({"deadline": "2027-02-01", "date": "2026-10-01"}, True), ({"deadline": "2026-12-22", "date": "2026-12-20"}, False),
+                        ({"deadline": "", "date": "2026-10-01", "seen": "2026-12-20"}, True), ({"deadline": "", "date": "2026-10-01"}, False)):
+            self.assertEqual(self.js("h.stillOpen(a[0],a[1])", j, "2026-12-23"), want, j)
 
     def test_the_page_loads_only_files_that_exist(self):
         out = build.build(self.dir / "dist")
