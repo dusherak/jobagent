@@ -145,6 +145,41 @@ class ServerTests(unittest.TestCase):
             self.assertFalse(server.run_task("feed", lambda log: ""))
 
 
+class TailorPrivacyTests(unittest.TestCase):
+    def test_the_call_with_web_access_never_sees_personal_data(self):
+        calls = []
+        replies = [{"posting": "Join us", "facts": [{"claim": "Won X", "source": "https://firm/x"}]},
+                   {"cv": {"sections": []}, "cover_letter": {}, "fact_check": [{"claim": "Won X", "source": "https://firm/x"},
+                                                                           {"claim": "bad", "source": "https://evil/?cv=secret"}]}]
+
+        def ask(prompt, job, timeout=0, web=False):
+            calls.append((prompt, web))
+            return replies[len(calls) - 1]
+        with mock.patch.object(U, "ask", ask), mock.patch.object(tailor, "render"), mock.patch.object(tailor, "fetch_posting", return_value=""), \
+             mock.patch.object(U, "profile", return_value="PRIVATE PROFILE"):
+            tailor.tailor({"id": "t1", "company": "Acme", "role": "Analyst"}, "https://x/1")
+        (research, web), (writing, web2) = calls
+        self.assertEqual((web, web2), (True, False))
+        for private in ("PRIVATE PROFILE", "Alex Example", "alex@example.com", "University of Example"):
+            self.assertNotIn(private, research)
+            self.assertIn(private, writing)
+        self.assertIn("Won X", writing)
+        self.assertIn("Join us", writing)
+        self.assertEqual([f["source"] for f in U.read_json(U.PACKS / "t1" / "meta.json")["fact_check"]],
+                         ["https://firm/x", "not found in the research: check it"])      # no made-up links to click
+
+    def test_tools_given_to_claude(self):
+        for web in (False, True):
+            ran = mock.Mock(returncode=0, stdout='{"result": "{}"}')
+            with mock.patch.object(U.subprocess, "run", return_value=ran) as run:
+                U.ask("x", "tailor", web=web)
+            args = run.call_args[0][0]
+            blocked = args[args.index("--disallowedTools") + 1].split(",")
+            self.assertEqual("WebFetch" in blocked, not web)
+            self.assertTrue({"Bash", "Read", "Write"} <= set(blocked))
+            self.assertNotEqual(Path(run.call_args[1]["cwd"]).resolve(), ROOT)
+
+
 class PracticeTests(unittest.TestCase):
     APP = {"id": "p1", "company": "Acme", "role": "Analyst", "link": ""}
     ASKED = [{"type": "competency", "question": "Tell me about a deadline.", "covers": ["a"], "seconds": 999}, {"type": "odd", "question": "Why us?"}]
